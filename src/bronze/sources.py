@@ -1,0 +1,148 @@
+"""The two sources: how to ask for one year, and how to tell the answer is complete.
+
+The checks only accept or reject a response. They never change it: cleaning is Silver's job.
+"""
+
+import json
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Callable
+from urllib.parse import urlencode
+
+FIRST_YEAR = 2019  # first full year of the DE-LU price zone (created in October 2018)
+PRICE_ZONE = "DE-LU"
+# North, east, west, centre and south. Order matters: weather responses carry no city names.
+CITIES = {
+    "Hamburg": (53.55, 9.99),
+    "Berlin": (52.52, 13.41),
+    "Cologne": (50.94, 6.96),
+    "Frankfurt": (50.11, 8.68),
+    "Munich": (48.14, 11.58),
+}
+WEATHER_VARIABLES = ("temperature_2m", "wind_speed_100m", "shortwave_radiation")
+
+HOUR = timedelta(hours=1)
+QUARTER = timedelta(minutes=15)
+
+
+class IncompleteResponse(ValueError):
+    """The API answered, but the data is not a complete copy of what we asked for."""
+
+
+def price_url(start: date, end: date) -> str:
+    query = urlencode({"bzn": PRICE_ZONE, "start": start, "end": end})
+    return f"https://api.energy-charts.info/v2/price?{query}"
+
+
+def weather_url(start: date, end: date) -> str:
+    query = urlencode(
+        {
+            "latitude": ",".join(str(lat) for lat, _ in CITIES.values()),
+            "longitude": ",".join(str(lon) for _, lon in CITIES.values()),
+            "start_date": start,
+            "end_date": end,
+            "hourly": ",".join(WEATHER_VARIABLES),
+            "timezone": "UTC",
+        },
+        safe=",",
+    )
+    return f"https://archive-api.open-meteo.com/v1/archive?{query}"
+
+
+def check_prices(body: bytes, start: date, end: date) -> dict:
+    """Every German local day from start to end must be covered, with no gap and no null."""
+    payload = json.loads(body)
+    if payload["bidding_zone"] != PRICE_ZONE:
+        raise IncompleteResponse(f"wrong bidding zone: {payload['bidding_zone']}")
+    rows = payload["data"]
+    if len(rows) < 2:
+        raise IncompleteResponse(f"only {len(rows)} price rows")
+
+    nulls = sum(row["values"]["day_ahead_price"] is None for row in rows)
+    if nulls:
+        raise IncompleteResponse(f"{nulls} prices are null")
+
+    # Timestamps carry their UTC offset, so subtracting them is safe across clock changes.
+    times = [datetime.fromisoformat(row["timestamp"]) for row in rows]
+    if times[0].replace(tzinfo=None) != datetime(start.year, start.month, start.day):
+        raise IncompleteResponse(f"prices start at {times[0]}, expected {start} 00:00")
+
+    # The market moved from 60 to 15 minute steps. It may do so once, and never back:
+    # an hour-long step after that would really be three missing quarters.
+    step = times[1] - times[0]
+    if step not in (HOUR, QUARTER):
+        raise IncompleteResponse(f"unexpected step of {step} after {times[0]}")
+    for before, after in zip(times, times[1:]):
+        gap = after - before
+        if gap == QUARTER:
+            step = QUARTER
+        elif gap != step:
+            raise IncompleteResponse(f"gap or duplicate between {before} and {after}")
+
+    closes_at = times[-1].replace(tzinfo=None) + step
+    next_day = end + timedelta(days=1)
+    if closes_at != datetime(next_day.year, next_day.month, next_day.day):
+        raise IncompleteResponse(f"prices stop at {times[-1]}, expected the end of {end}")
+
+    return {"rows": len(rows), "first": rows[0]["timestamp"], "last": rows[-1]["timestamp"]}
+
+
+def check_weather(body: bytes, start: date, end: date) -> dict:
+    """Every city must have every UTC hour from start to end, for every variable."""
+    payload = json.loads(body)
+    if not isinstance(payload, list) or len(payload) != len(CITIES):
+        raise IncompleteResponse(f"expected a list of {len(CITIES)} cities")
+
+    midnight = datetime(start.year, start.month, start.day)
+    hours = ((end - start).days + 1) * 24
+    expected = [(midnight + i * HOUR).strftime("%Y-%m-%dT%H:%M") for i in range(hours)]
+
+    for (name, (lat, lon)), city in zip(CITIES.items(), payload):
+        # The API answers for its nearest grid point, so allow a small distance.
+        if abs(city["latitude"] - lat) > 0.3 or abs(city["longitude"] - lon) > 0.3:
+            raise IncompleteResponse(f"{name}: coordinates belong to another place")
+        if city["utc_offset_seconds"] != 0:
+            raise IncompleteResponse(f"{name}: times are not in UTC")
+        if city["hourly"]["time"] != expected:
+            raise IncompleteResponse(f"{name}: hours are missing, repeated or out of range")
+        for variable in WEATHER_VARIABLES:
+            values = city["hourly"][variable]
+            if len(values) != hours or None in values:
+                raise IncompleteResponse(f"{name}: {variable} has missing values")
+
+    return {
+        "rows": hours * len(CITIES),
+        "first": expected[0] + "Z",
+        "last": expected[-1] + "Z",
+    }
+
+
+@dataclass(frozen=True)
+class Source:
+    name: str
+    url: Callable[[date, date], str]
+    check: Callable[[bytes, date, date], dict]
+    seconds_between_requests: float
+    licence: str
+    details: dict
+
+
+SOURCES = {
+    "prices": Source(
+        name="prices",
+        url=price_url,
+        check=check_prices,
+        seconds_between_requests=31,  # limit: about 2 requests a minute
+        licence="CC BY 4.0, Bundesnetzagentur | SMARD.de, via energy-charts.info",
+        details={"bidding_zone": PRICE_ZONE},
+    ),
+    "weather": Source(
+        name="weather",
+        url=weather_url,
+        check=check_weather,
+        # One year for five cities counts as about 130 calls; the limit is 600 a minute.
+        seconds_between_requests=20,
+        licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",
+        details={"cities_in_response_order": list(CITIES)},
+    ),
+}
