@@ -1,0 +1,7 @@
+services:
+  spark:
+    build: docker/spark
+    image: energy-lakehouse-spark
+    volumes:
+      - .:/app
+    command: python3 -m src.silver.build
