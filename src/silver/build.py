@@ -75,10 +75,7 @@ SORT_BY = {
 
 def write(tables: dict[str, DataFrame], silver: Path) -> None:
     for name, table in tables.items():
-        # One file per table is plenty for this size. Delta swaps in each new version in one step.
-        table.coalesce(1).sortWithinPartitions(*SORT_BY[name]).write.format("delta").mode(
-            "overwrite"
-        ).option("overwriteSchema", "true").save(str(silver / name))
+        session.save(table, silver / name, SORT_BY[name])
 
 
 def main(argv: list[str] | None = None) -> int:

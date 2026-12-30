@@ -10,6 +10,9 @@ RUN echo ':quit' | /opt/spark/bin/spark-shell \
     && cp /tmp/ivy/jars/*.jar /opt/spark/jars/ \
     && rm -rf /tmp/ivy
 
+# The PostgreSQL client, used to publish Gold.
+RUN python3 -m pip install --no-cache-dir "psycopg[binary]==3.3.11"
+
 # Let plain `python3` find the PySpark that comes with Spark.
 RUN site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
     && mkdir -p "$site" \

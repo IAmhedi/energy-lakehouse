@@ -1,6 +1,8 @@
-"""One small Spark session, set up for Delta Lake."""
+"""One small Spark session set up for Delta Lake, and one way to save a table."""
 
-from pyspark.sql import SparkSession
+from pathlib import Path
+
+from pyspark.sql import DataFrame, SparkSession
 
 
 def create() -> SparkSession:
@@ -19,3 +21,11 @@ def create() -> SparkSession:
     )
     spark.sparkContext.setLogLevel("ERROR")
     return spark
+
+
+def save(table: DataFrame, path: Path, sort_by: list[str]) -> None:
+    """Replace a whole Delta table. Delta swaps in the new version in one step."""
+    # One file per table is plenty for this size.
+    table.coalesce(1).sortWithinPartitions(*sort_by).write.format("delta").mode("overwrite").option(
+        "overwriteSchema", "true"
+    ).save(str(path))

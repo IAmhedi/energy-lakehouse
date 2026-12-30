@@ -2,7 +2,7 @@
 
 **When is electricity cheapest, and can we predict it?**
 
-> 🚧 Work in progress. Bronze and Silver are ready; Gold is next.
+> 🚧 Work in progress. Bronze, Silver and Gold are ready; the dashboard and the forecast are next.
 
 ## Plan
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | Bronze | Stores raw electricity prices and weather, as received | Ready |
 | Silver | Cleans, tests and joins the data | Ready |
-| Gold | Serves ready-to-use tables for BI and AI | Next |
+| Gold | Serves ready-to-use tables for BI and AI | Ready |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -63,20 +63,22 @@ data/bronze/prices/year=2019/_manifest.json     URL, fetch time, SHA-256 checksu
 
 **Incomplete responses are never saved.** Each one is checked for its date range, gaps, duplicates and empty values. If a check fails, the previous file stays as it was.
 
+## Set up Docker
+
+Silver and Gold need Docker Desktop, running. Before the first start, copy `.env.example` to `.env`, open it and choose a password for the local PostgreSQL. Git ignores `.env`.
+
+```powershell
+Copy-Item .env.example .env
+```
+
 ## Run Silver
 
-You need Docker Desktop, running. The first command also builds the image, which downloads Spark (about 800 MB) and Delta Lake once.
+The first command also builds the image, which downloads Spark (about 800 MB) and Delta Lake once.
 
 Rebuild all three tables from Bronze:
 
 ```powershell
 docker compose run --rm spark
-```
-
-Run all the tests, Silver included:
-
-```powershell
-docker compose run --rm spark python3 -m unittest
 ```
 
 The build exits with `0` if all is well and `1` if a check failed.
@@ -102,6 +104,52 @@ Each table is a Delta Lake table in `data/silver/`. All times are in UTC, and th
 
 **Does this need Spark?** No. A few megabytes would run faster and cheaper in a lighter tool. Spark is here to show a pattern that also works when the data no longer fits on one machine.
 
+## Run Gold
+
+Rebuild the Gold tables from Silver and copy them to PostgreSQL, which starts by itself:
+
+```powershell
+docker compose run --rm gold
+```
+
+Run all the tests, for every layer (a few minutes):
+
+```powershell
+docker compose run --rm gold python3 -m unittest
+```
+
+Stop PostgreSQL when you are done. Its data is kept:
+
+```powershell
+docker compose stop
+```
+
+## What Gold stores
+
+| Table | One row is | Used for |
+|---|---|---|
+| `price_hours` | One hour: price, weather, rank within its day, and flags for the 4 cheapest, the 4 most expensive and below zero | Dashboard |
+| `calendar` | One German day: month, weekday, weekend and national holiday | Dashboard and forecast |
+| `forecast_features` | One hour to predict, with only facts known the day before | Forecast |
+
+**The forecast table does not cheat.** Next-day prices are set around noon the day before. So the inputs are only the calendar, yesterday's prices (already published by then) and prices from a week ago. The actual weather of the predicted day is left out. A test changes everything from the predicted day onwards and proves that the inputs stay the same.
+
+**Delta Lake is the main copy, PostgreSQL is a copy for Power BI.** All three tables are replaced together in one transaction and compared with Delta Lake before it completes. If anything fails, PostgreSQL keeps its old tables.
+
+**Clock changes:** when 02:00 is skipped in March, the next day uses 01:00 as "same hour yesterday". When 02:00 happens twice in October, the two are averaged.
+
+## Connect Power BI
+
+1. In Power BI Desktop, choose **Get data > PostgreSQL database**.
+2. Server: `localhost`. Database: `energy`. Mode: **Import**.
+3. When asked to sign in, choose **Database**. User: `energy`. Password: the one in your `.env` file.
+4. Select `public.calendar` and `public.price_hours`.
+5. In the model view, check that they are linked by `german_date`, with one calendar day to many hours.
+
+If Power BI warns that the connection is not encrypted, you can accept it here: PostgreSQL only listens on your own computer.
+
+Changing the password in `.env` later does not change it in a PostgreSQL that already exists.
+
 ## Things to know about the data
 
 - Prices come in 60-minute steps until 30 September 2025 and in 15-minute steps from 1 October 2025.
@@ -114,7 +162,7 @@ Each table is a Delta Lake table in `data/silver/`. All times are in UTC, and th
 - **Prices:** [Bundesnetzagentur | SMARD.de](https://www.smard.de/), through the [Energy-Charts API](https://api.energy-charts.info/) by Fraunhofer ISE. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Weather:** [Weather data by Open-Meteo.com](https://open-meteo.com/). Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The free API is for **non-commercial use only**; commercial use needs a paid plan.
 
-Bronze stores both unchanged. Silver converts, averages and joins them.
+Bronze stores both unchanged. Silver converts, averages and joins them. Gold ranks and compares the prices.
 
 ## Planned stack
 
