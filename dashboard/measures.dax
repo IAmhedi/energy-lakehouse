@@ -1,0 +1,147 @@
+// Power BI formulas (measures) for the energy dashboard.
+//
+// Paste this whole file into DAX query view and click Run. The table at the bottom compares
+// the results for 2025 with numbers calculated separately in PostgreSQL. If every row says OK,
+// click "Update model with changes" to add the measures to the report.
+//
+// The weekend chart also needs one calculated column. Add it to the calendar table with New column:
+// Day type = IF ( 'calendar'[is_weekend], "Weekend", "Weekday" )
+//
+// The report should always have one year selected, so set the Year slicer to single select.
+
+DEFINE
+    // ---- Prices ----
+
+    MEASURE price_hours[Average price] =
+        AVERAGE ( price_hours[price_eur_mwh] )
+
+    // Used by the heatmap. Below zero means cheaper than the other hours of the same day.
+    MEASURE price_hours[Difference from day average] =
+        AVERAGE ( price_hours[difference_from_day_average] )
+
+    MEASURE price_hours[Hours below zero] =
+        COALESCE ( CALCULATE ( COUNTROWS ( price_hours ), price_hours[is_below_zero] = TRUE () ), 0 )
+
+    // ---- Cheapest and most expensive hour ----
+
+    // The hour of the day with the lowest average price. If two are equal, the earlier one.
+    MEASURE price_hours[Cheapest hour number] =
+        MINX (
+            TOPN ( 1, VALUES ( price_hours[german_hour] ), [Average price], ASC, price_hours[german_hour], ASC ),
+            price_hours[german_hour]
+        )
+
+    MEASURE price_hours[Most expensive hour number] =
+        MINX (
+            TOPN ( 1, VALUES ( price_hours[german_hour] ), [Average price], DESC, price_hours[german_hour], ASC ),
+            price_hours[german_hour]
+        )
+
+    MEASURE price_hours[Cheapest hour] =
+        FORMAT ( [Cheapest hour number], "00" ) & ":00"
+
+    MEASURE price_hours[Most expensive hour] =
+        FORMAT ( [Most expensive hour number], "00" ) & ":00"
+
+    MEASURE price_hours[Cheapest hour price] =
+        MINX ( VALUES ( price_hours[german_hour] ), [Average price] )
+
+    MEASURE price_hours[Most expensive hour price] =
+        MAXX ( VALUES ( price_hours[german_hour] ), [Average price] )
+
+    // ---- Then and now: 100 is the average of the year, so years with different prices compare ----
+
+    MEASURE price_hours[Index selected year] =
+        100 * DIVIDE ( [Average price], CALCULATE ( [Average price], REMOVEFILTERS ( price_hours[german_hour] ) ) )
+
+    MEASURE price_hours[Index 2019] =
+        CALCULATE ( [Index selected year], 'calendar'[year] = 2019 )
+
+    // ---- Small texts under the key numbers ----
+
+    MEASURE price_hours[Cheapest hour note] =
+        "€" & FORMAT ( [Cheapest hour price], "0" ) & "/MWh on average"
+
+    MEASURE price_hours[Most expensive hour note] =
+        "€" & FORMAT ( [Most expensive hour price], "0" ) & "/MWh on average"
+
+    MEASURE price_hours[Average price text] =
+        "€" & FORMAT ( [Average price], "0" ) & "/MWh"
+
+    MEASURE price_hours[Average price note] =
+        VAR YearBefore = SELECTEDVALUE ( 'calendar'[year] ) - 1
+        VAR PriceBefore = CALCULATE ( [Average price], 'calendar'[year] = YearBefore )
+        RETURN IF ( ISBLANK ( PriceBefore ), "First year of data", "€" & FORMAT ( PriceBefore, "0" ) & " in " & YearBefore )
+
+    MEASURE price_hours[Hours below zero note] =
+        VAR YearBefore = SELECTEDVALUE ( 'calendar'[year] ) - 1
+        VAR PriceBefore = CALCULATE ( [Average price], 'calendar'[year] = YearBefore )
+        VAR HoursBefore = CALCULATE ( [Hours below zero], 'calendar'[year] = YearBefore )
+        RETURN IF ( ISBLANK ( PriceBefore ), "First year of data", HoursBefore & " in " & YearBefore )
+
+    // ---- Titles that stay true when a filter changes ----
+
+    MEASURE price_hours[Subtitle] =
+        "Day-ahead prices, "
+            & FORMAT ( MIN ( price_hours[german_date] ), "d mmmm yyyy", "en-US" )
+            & " to "
+            & FORMAT ( MAX ( price_hours[german_date] ), "d mmmm yyyy", "en-US" )
+            & ". Hours are German local time."
+
+    MEASURE price_hours[Months cheapest at midday] =
+        COUNTROWS (
+            FILTER (
+                VALUES ( 'calendar'[month] ),
+                VAR CheapHour = [Cheapest hour number]
+                RETURN CheapHour >= 10 && CheapHour <= 16
+            )
+        ) + 0
+
+    MEASURE price_hours[Heatmap title] =
+        "Midday was cheapest in " & [Months cheapest at midday]
+            & " of " & COUNTROWS ( VALUES ( 'calendar'[month] ) ) & " months"
+
+    MEASURE price_hours[Then and now title] =
+        VAR ChosenYear = SELECTEDVALUE ( 'calendar'[year] )
+        VAR HourBefore = CALCULATE ( [Cheapest hour], 'calendar'[year] = 2019 )
+        VAR HourAfter = [Cheapest hour]
+        RETURN
+            SWITCH (
+                TRUE (),
+                ChosenYear = 2019, "The cheapest hour was " & HourAfter & " in 2019",
+                HourBefore = HourAfter, "The cheapest hour was still " & HourAfter & " in " & ChosenYear,
+                "The cheapest hour moved from " & HourBefore & " to " & HourAfter
+            )
+
+    MEASURE price_hours[Weekend cheaper by] =
+        VAR WeekdayPrice = CALCULATE ( [Average price], 'calendar'[is_weekend] = FALSE () )
+        VAR WeekendPrice = CALCULATE ( [Average price], 'calendar'[is_weekend] = TRUE () )
+        RETURN DIVIDE ( WeekdayPrice - WeekendPrice, WeekdayPrice )
+
+    MEASURE price_hours[Weekend title] =
+        "Weekends were " & FORMAT ( ABS ( [Weekend cheaper by] ), "0%" )
+            & IF ( [Weekend cheaper by] >= 0, " cheaper", " more expensive" ) & " than weekdays"
+
+// ---- The check: 2025 is a finished year, so these answers do not change ----
+EVALUATE
+VAR Results =
+    CALCULATETABLE (
+        UNION (
+            ROW ( "Check", "Cheapest hour", "Power BI", [Cheapest hour], "Expected", "13:00" ),
+            ROW ( "Check", "Cheapest hour price", "Power BI", FORMAT ( [Cheapest hour price], "0.00", "en-US" ), "Expected", "45.99" ),
+            ROW ( "Check", "Most expensive hour", "Power BI", [Most expensive hour], "Expected", "19:00" ),
+            ROW ( "Check", "Most expensive hour price", "Power BI", FORMAT ( [Most expensive hour price], "0.00", "en-US" ), "Expected", "136.18" ),
+            ROW ( "Check", "Average price", "Power BI", FORMAT ( [Average price], "0.00", "en-US" ), "Expected", "89.32" ),
+            ROW ( "Check", "Average price note", "Power BI", [Average price note], "Expected", "€79 in 2024" ),
+            ROW ( "Check", "Hours below zero", "Power BI", FORMAT ( [Hours below zero], "0" ), "Expected", "576" ),
+            ROW ( "Check", "Hours below zero note", "Power BI", [Hours below zero note], "Expected", "457 in 2024" ),
+            ROW ( "Check", "Index at 13:00", "Power BI", FORMAT ( CALCULATE ( [Index selected year], price_hours[german_hour] = 13 ), "0.0", "en-US" ), "Expected", "51.5" ),
+            ROW ( "Check", "Index 2019 at 03:00", "Power BI", FORMAT ( CALCULATE ( [Index 2019], price_hours[german_hour] = 3 ), "0.0", "en-US" ), "Expected", "73.6" ),
+            ROW ( "Check", "Heatmap title", "Power BI", [Heatmap title], "Expected", "Midday was cheapest in 8 of 12 months" ),
+            ROW ( "Check", "Then and now title", "Power BI", [Then and now title], "Expected", "The cheapest hour moved from 03:00 to 13:00" ),
+            ROW ( "Check", "Weekend title", "Power BI", [Weekend title], "Expected", "Weekends were 25% cheaper than weekdays" )
+        ),
+        'calendar'[year] = 2025
+    )
+RETURN
+    ADDCOLUMNS ( Results, "Result", IF ( [Power BI] = [Expected], "OK", "DIFFERENT" ) )

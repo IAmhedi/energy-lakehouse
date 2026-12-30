@@ -2,7 +2,18 @@
 
 **When is electricity cheapest, and can we predict it?**
 
-> 🚧 Work in progress. Bronze, Silver and Gold are ready; the dashboard and the forecast are next.
+![Dashboard of German electricity prices in 2026: cheapest at 13:00, most expensive at 19:00](dashboard/dashboard.png)
+
+**What the data says so far:**
+
+- **The cheapest hour moved from 03:00 in 2019 to 13:00 in 2026.** Midday was the cheapest time in 4 of 12 months in 2019, and in 9 of 12 in 2026.
+- **Winter is different.** In January, November and December 2026, power was still cheapest at night.
+- **Weekends are cheaper:** by 27% on average in 2026.
+- **Prices fell below zero in 474 hours of 2026.**
+
+2026 covers 1 January to 27 December.
+
+> 🚧 Work in progress. The data pipeline and the dashboard are ready; the next-day forecast is next.
 
 ## Plan
 
@@ -11,6 +22,8 @@
 | Bronze | Stores raw electricity prices and weather, as received | Ready |
 | Silver | Cleans, tests and joins the data | Ready |
 | Gold | Serves ready-to-use tables for BI and AI | Ready |
+| Dashboard | Shows when electricity is cheap and expensive | Ready |
+| Forecast | Predicts the next day's prices | Next |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -138,7 +151,24 @@ docker compose stop
 
 **Clock changes:** when 02:00 is skipped in March, the next day uses 01:00 as "same hour yesterday". When 02:00 happens twice in October, the two are averaged.
 
-## Connect Power BI
+## Open the dashboard
+
+Open `dashboard/energy-dashboard.pbix` in Power BI Desktop, which is free. The data is saved inside the file, so it opens without Docker.
+
+To load newer data, rebuild Bronze, Silver and Gold, keep Docker running and click **Refresh**. Sign in as described below.
+
+| File in `dashboard/` | What it is |
+|---|---|
+| `energy-dashboard.pbix` | The Power BI report |
+| `measures.dax` | Its formulas, with a check against numbers calculated in PostgreSQL |
+| `energy-theme.json` | Its colours and fonts |
+| `mockup.html` | The design drawn before building it |
+
+- **Each hour is compared with its own day,** so expensive months do not hide the daily pattern.
+- **Blue always means cheap and orange always means expensive.** The colour scale is fixed, so years can be compared.
+- **Titles are formulas,** so they stay true when a filter changes.
+
+## Connect Power BI to your own copy
 
 1. In Power BI Desktop, choose **Get data > PostgreSQL database**.
 2. Server: `localhost`. Database: `energy`. Mode: **Import**.
