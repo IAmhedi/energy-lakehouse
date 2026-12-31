@@ -152,6 +152,24 @@ class Rules(SilverTest):
         self.assertEqual(tables["price_weather_hourly"].where("hour_utc = '2024-06-01'").first().temperature_c, 2.0)
 
 
+    def test_year_and_month_files_are_read_together(self):
+        def add_month_file(day):
+            body = price_payload(day, day)
+            storage.save(self.root / "bronze/prices/year=2025/month=06", encode(body), {"rows": len(body["data"])})
+
+        self.save_bronze(date(2025, 6, 5), date(2025, 6, 5), weather_end=date(2025, 6, 6))
+        add_month_file(date(2025, 6, 6))
+        rows = self.build()["price_weather_hourly"].collect()
+        self.assertEqual(len(rows), 48)
+        self.assertEqual({r.german_date for r in rows}, {date(2025, 6, 5), date(2025, 6, 6)})
+        for day, reason in ((date(2025, 6, 7), "do not cover every minute"), (date(2025, 6, 5), "repeated")):
+            with self.subTest(reason), self.assertRaisesRegex(build.SilverError, reason):
+                add_month_file(day)
+                self.build()
+        (self.root / "bronze/prices/year=2025/month=06/response.json.gz").write_bytes(b"broken")
+        with self.assertRaisesRegex(build.SilverError, "damaged"):
+            self.build()
+
     def test_forecasts_are_kept_apart_from_real_weather(self):
         self.save_bronze(date(2025, 6, 5), date(2025, 6, 5))
         tables = self.build()

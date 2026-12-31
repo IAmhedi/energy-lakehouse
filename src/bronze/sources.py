@@ -130,6 +130,7 @@ class Source:
     first_day: date
     days_behind: int  # how old the newest complete day is; -1 is tomorrow
     seconds_between_requests: float
+    current_year_by_month: bool  # small requests, for an API that struggles with large ones
     licence: str
     details: dict
 
@@ -142,6 +143,7 @@ SOURCES = {
         first_day=date(FIRST_YEAR, 1, 1),
         days_behind=0,  # today's prices were already set yesterday, around noon
         seconds_between_requests=31,  # limit: about 2 requests a minute
+        current_year_by_month=True,
         licence="CC BY 4.0, Bundesnetzagentur | SMARD.de, via energy-charts.info",
         details={"bidding_zone": PRICE_ZONE},
     ),
@@ -153,6 +155,7 @@ SOURCES = {
         days_behind=1,  # today's weather is still happening
         # One year for five cities counts as about 130 calls; the limit is 600 a minute.
         seconds_between_requests=20,
+        current_year_by_month=False,
         licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",
         details={"cities_in_response_order": list(CITIES)},
     ),
@@ -163,6 +166,7 @@ SOURCES = {
         first_day=date(2024, 2, 18),  # the first complete day in the archive
         days_behind=-1,  # tomorrow is what we want to predict
         seconds_between_requests=20,
+        current_year_by_month=False,
         licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",
         details={"cities_in_response_order": list(CITIES)},
     ),

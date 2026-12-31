@@ -34,7 +34,7 @@
 
 You need Python 3.12 and nothing else: no packages, API keys or Docker. Run these from the project folder.
 
-Download prices from 2019 to today, weather to yesterday and weather forecasts to tomorrow (about five minutes, because requests are spaced out to respect the APIs' limits):
+Download prices from 2019 to today, weather to yesterday and weather forecasts to tomorrow (up to about fifteen minutes the first time, because requests are spaced out to respect the APIs' limits):
 
 ```powershell
 python -m src.bronze.load
@@ -64,20 +64,23 @@ Both commands exit with `0` if all is well and `1` if anything failed. Wrong opt
 
 ## What Bronze stores
 
-| Source | Content | One file per year holds |
+| Source | Content | Together, the files hold |
 |---|---|---|
 | `prices` | German day-ahead prices (zone DE-LU), EUR/MWh | Every German local day |
 | `weather` | Temperature (°C), wind speed at 100 m (km/h) and solar radiation (W/m²) for Hamburg, Berlin, Cologne, Frankfurt and Munich | Every UTC hour |
 | `weather_forecast` | The same weather values for the same cities, as forecast 48 hours ahead. From 18 February 2024, when the archive becomes complete | Every UTC hour |
 
 ```text
-data/bronze/prices/year=2019/response.json.gz   the exact API response, compressed
-data/bronze/prices/year=2019/_manifest.json     URL, fetch time, SHA-256 checksum, licence, row count
+data/bronze/prices/year=2019/response.json.gz            the exact API response, compressed
+data/bronze/prices/year=2019/_manifest.json              URL, fetch time, SHA-256 checksum, licence, row count
+data/bronze/prices/year=2027/month=01/response.json.gz   the current year's prices, one file per month
 ```
 
 `data/` is not in Git. Anyone can rebuild it with the command above.
 
-**Running it again is safe.** Finished years are skipped. The current year is downloaded again and replaces its old file. A year counts as finished once it was downloaded on or after 8 January of the next year, because recent weather can still be revised. Damaged files are found by their checksum and downloaded again.
+**Running it again is safe.** Finished files are skipped, and open ones are downloaded again. A year or month counts as finished once it was downloaded more than a week after its end, because recent values can still be revised. Damaged files are found by their checksum and downloaded again.
+
+**The current year's prices come by month.** The price API sometimes times out, above all on large requests. Small ones are easier to repeat, and one failed month does not lose the others.
 
 **Incomplete responses are never saved.** Each one is checked for its date range, gaps, duplicates and empty values. If a check fails, the previous file stays as it was.
 

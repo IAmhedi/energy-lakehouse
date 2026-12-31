@@ -20,35 +20,36 @@ class SilverError(Exception):
     pass
 
 
-def read_manifests(bronze: Path, source: str) -> dict[int, dict]:
-    """Check every Bronze file against its checksum, and return the manifests by year."""
-    manifests = {}
-    for folder in sorted((bronze / source).glob("year=*")):
-        saved = storage.load(folder)
-        if saved is None:
-            raise SilverError(f"{folder} is damaged or incomplete; run Bronze again")
-        manifests[int(folder.name.removeprefix("year="))] = saved[1]
-    if not manifests:
+def read_manifests(bronze: Path, source: str) -> list[tuple[int, dict]]:
+    """Check every Bronze file against its checksum, and return its year and manifest."""
+    years = sorted(int(folder.name.removeprefix("year=")) for folder in (bronze / source).glob("year=*"))
+    if not years:
         raise SilverError(f"no Bronze files in {bronze / source}; run Bronze first")
-    years = sorted(manifests)
     if years != list(range(years[0], years[-1] + 1)):
         raise SilverError(f"a {source} year is missing between {years[0]} and {years[-1]}")
+    manifests = []
+    for year in years:
+        for folder in storage.folders(bronze, source, year):
+            saved = storage.load(folder)
+            if saved is None:
+                raise SilverError(f"{folder} is damaged or incomplete; run Bronze again")
+            manifests.append((year, saved[1]))
     return manifests
 
 
-def read_weather(spark: SparkSession, folder: Path, manifests: dict[int, dict], suffix: str = "") -> DataFrame:
+def read_weather(spark: SparkSession, folder: Path, manifests: list[tuple[int, dict]], suffix: str = "") -> DataFrame:
     raw = spark.read.text(str(folder), wholetext=True)
     city_rows = [
         (year, position, city)
-        for year, manifest in manifests.items()
+        for year, manifest in manifests
         for position, city in enumerate(manifest["cities_in_response_order"])
     ]
     return transform.weather_hourly(raw, spark.createDataFrame(city_rows, "year int, position int, city string"), suffix)
 
 
-def check_weather(weather: DataFrame, manifests: dict[int, dict]) -> list[str]:
-    rows = sum(manifest["rows"] for manifest in manifests.values())
-    cities = {city for manifest in manifests.values() for city in manifest["cities_in_response_order"]}
+def check_weather(weather: DataFrame, manifests: list[tuple[int, dict]]) -> list[str]:
+    rows = sum(manifest["rows"] for _, manifest in manifests)
+    cities = {city for _, manifest in manifests for city in manifest["cities_in_response_order"]}
     return quality.check_weather(weather, rows, len(cities))
 
 
@@ -58,13 +59,16 @@ def build(spark: SparkSession, bronze: Path) -> dict[str, DataFrame]:
     weather_files = read_manifests(bronze, "weather")
     forecast_files = read_manifests(bronze, "weather_forecast")
 
-    raw_prices = spark.read.schema(transform.PRICE_SCHEMA).json(str(bronze / "prices"), multiLine=True)
+    # Prices lie in year and in month folders, so read every file wherever it is.
+    raw_prices = spark.read.schema(transform.PRICE_SCHEMA).json(
+        str(bronze / "prices"), multiLine=True, recursiveFileLookup=True, pathGlobFilter="response.json.gz"
+    )
     prices = transform.price_intervals(raw_prices).cache()
     weather = read_weather(spark, bronze / "weather", weather_files).cache()
     forecast = read_weather(spark, bronze / "weather_forecast", forecast_files, FORECAST_SUFFIX).cache()
     joined = transform.price_weather_hourly(prices, weather).cache()
 
-    expected_prices = sum(manifest["rows"] for manifest in price_files.values())
+    expected_prices = sum(manifest["rows"] for _, manifest in price_files)
     results = {
         "price_intervals": quality.check_prices(prices, expected_prices),
         "weather_hourly": check_weather(weather, weather_files),

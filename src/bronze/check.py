@@ -5,24 +5,33 @@ python -m src.bronze.check
 
 import argparse
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 from src.bronze import storage
-from src.bronze.load import DEFAULT_ROOT, utc_now
+from src.bronze.load import DEFAULT_ROOT, last_day, utc_now
 from src.bronze.sources import FIRST_YEAR, SOURCES
 
 
 def check_year(source_name: str, year: int, root: Path) -> dict:
-    saved = storage.load(storage.year_folder(root, source_name, year))
-    if saved is None:
-        raise ValueError("missing, damaged, or does not match its checksum")
-    body, manifest = saved
-    # Files saved before last_day was recorded stop the day before they were downloaded.
-    day_before = datetime.fromisoformat(manifest["fetched_at"]).date() - timedelta(days=1)
-    last_day = date.fromisoformat(manifest.get("last_day", day_before.isoformat()))
+    """The files of a year must be intact, complete, and follow each other without a gap."""
     source = SOURCES[source_name]
-    return source.check(body, max(date(year, 1, 1), source.first_day), min(date(year, 12, 31), last_day))
+    next_day = max(date(year, 1, 1), source.first_day)
+    results = []
+    for folder in storage.folders(root, source_name, year):
+        saved = storage.load(folder)
+        if saved is None:
+            raise ValueError(f"{folder.name} is damaged or does not match its checksum")
+        body, manifest = saved
+        end = last_day(manifest)
+        results.append(source.check(body, next_day, end))
+        next_day = end + timedelta(days=1)
+    if not results:
+        raise ValueError("missing")
+    newest = utc_now().date() - timedelta(days=source.days_behind)
+    if year < newest.year and next_day.year == year:
+        raise ValueError(f"stops before {next_day}; run the loader again")
+    return {"rows": sum(r["rows"] for r in results), "first": results[0]["first"], "last": results[-1]["last"]}
 
 
 def main(argv: list[str] | None = None) -> int:

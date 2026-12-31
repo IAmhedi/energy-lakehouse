@@ -280,15 +280,21 @@ class Loading(unittest.TestCase):
 
     def test_second_run_only_refreshes_the_current_year(self):
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 6))
+        self.assertEqual((code, len(urls)), (0, 8))
+        # A past year is one request; the current year's prices come by month.
+        self.assertEqual(
+            [url.split("DE-LU&")[1] for url in urls[:4]],
+            ["start=2025-01-01&end=2025-12-31", "start=2026-01-01&end=2026-01-31",
+             "start=2026-02-01&end=2026-02-28", "start=2026-03-01&end=2026-03-10"],
+        )
         # Today's prices are known, today's weather is not finished, and tomorrow is forecast.
-        self.assertIn("end=2026-03-10", urls[1])
-        self.assertIn("end_date=2026-03-09", urls[3])
-        self.assertIn("end_date=2026-03-11", urls[5])
+        self.assertIn("end_date=2026-03-09", urls[5])
+        self.assertIn("end_date=2026-03-11", urls[7])
         before = self.files()
         code, urls = self.run_loader("--from-year", "2025")
         self.assertEqual((code, len(urls)), (0, 3))
-        self.assertTrue(all("2026-01-01" in url for url in urls))
+        self.assertIn("start=2026-03-01&end=2026-03-10", urls[0])
+        self.assertTrue(all("start_date=2026-01-01" in url for url in urls[1:]))
         self.assertEqual(self.files(), before)
 
     def test_a_year_is_refreshed_until_it_has_settled(self):
@@ -310,8 +316,8 @@ class Loading(unittest.TestCase):
     def test_on_31_december_only_the_forecast_reaches_the_new_year(self):
         self.now = datetime(2025, 12, 31, 8, tzinfo=timezone.utc)
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 4))
-        self.assertIn("start_date=2026-01-01&end_date=2026-01-01", urls[3])
+        self.assertEqual((code, len(urls)), (0, 12 + 1 + 2))
+        self.assertIn("start_date=2026-01-01&end_date=2026-01-01", urls[-1])
         with mock.patch.object(check, "FIRST_YEAR", 2025):
             self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
 
@@ -319,6 +325,71 @@ class Loading(unittest.TestCase):
         code, urls = self.run_loader("--source", "weather_forecast", "--from-year", "2023", "--to-year", "2024")
         self.assertEqual((code, len(urls)), (0, 1))
         self.assertIn("start_date=2024-02-18&end_date=2024-12-31", urls[0])
+
+    def save_partial_year(self):
+        """A year file as the first version of the loader saved it: no last_day, stops on 27 February."""
+        start, end = date(2026, 1, 1), date(2026, 2, 27)
+        body = encode(price_payload(start, end))
+        stats = check_prices(body, start, end)
+        storage.save(self.root / "prices" / "year=2026", body,
+                     {"url": price_url(start, end), "fetched_at": "2026-02-28T20:00:00+00:00", **stats})
+
+    def ranges(self, urls):
+        return [url.split("start=")[1].replace("&end=", " to ") for url in urls]
+
+    def check_files(self, first_year):
+        with mock.patch.object(check, "FIRST_YEAR", first_year):
+            with mock.patch.dict("src.bronze.check.SOURCES", {"prices": SOURCES["prices"]}, clear=True):
+                return check.main(["--data-dir", str(self.root)])
+
+    def test_months_continue_where_a_year_file_stops(self):
+        self.save_partial_year()
+        year_file = storage.load(self.root / "prices" / "year=2026")
+        prices = ("--source", "prices", "--from-year", "2026")
+        code, urls = self.run_loader(*prices)
+        self.assertEqual((code, self.ranges(urls)), (0, ["2026-02-28 to 2026-02-28", "2026-03-01 to 2026-03-10"]))
+        self.assertEqual(storage.load(self.root / "prices" / "year=2026"), year_file)
+        self.assertEqual(self.check_files(2026), 0)
+        # The next day, only the open month is asked for.
+        self.now += timedelta(days=1)
+        self.assertEqual(self.ranges(self.run_loader(*prices)[1]), ["2026-03-01 to 2026-03-11"])
+        # A lost month is noticed, and loaded again.
+        storage.remove(self.root / "prices" / "year=2026" / "month=02")
+        self.assertEqual(self.check_files(2026), 1)
+        self.assertEqual(len(self.run_loader(*prices)[1]), 2)
+        self.assertEqual(self.check_files(2026), 0)
+
+    def test_a_damaged_year_file_is_replaced_by_months(self):
+        self.save_partial_year()
+        (self.root / "prices" / "year=2026" / "response.json.gz").write_bytes(b"broken")
+        code, urls = self.run_loader("--source", "prices", "--from-year", "2026")
+        self.assertEqual((code, self.ranges(urls)), (0, [
+            "2026-01-01 to 2026-01-31", "2026-02-01 to 2026-02-28", "2026-03-01 to 2026-03-10"]))
+        self.assertEqual(self.check_files(2026), 0)
+
+    def test_the_months_stay_when_the_year_is_over(self):
+        self.now = datetime(2026, 12, 20, 8, tzinfo=timezone.utc)
+        prices = ("--source", "prices", "--from-year", "2026")
+        self.run_loader(*prices)
+        self.now = datetime(2027, 1, 3, 8, tzinfo=timezone.utc)
+        self.assertEqual(self.check_files(2026), 1)  # the last days of 2026 are still missing
+        self.assertEqual(self.ranges(self.run_loader(*prices)[1]), [
+            "2026-12-01 to 2026-12-31", "2027-01-01 to 2027-01-03"])
+        self.assertEqual(self.check_files(2026), 0)
+        self.now = datetime(2027, 2, 20, 8, tzinfo=timezone.utc)
+        self.assertEqual(self.ranges(self.run_loader(*prices)[1]), [
+            "2026-12-01 to 2026-12-31", "2027-01-01 to 2027-01-31", "2027-02-01 to 2027-02-20"])
+        self.assertEqual(self.ranges(self.run_loader(*prices)[1]), ["2027-02-01 to 2027-02-20"])
+
+    def test_one_failed_month_does_not_lose_the_others(self):
+        self.api.fail_on = "start=2026-02"
+        prices = ("--source", "prices", "--from-year", "2026")
+        self.assertEqual(self.run_loader(*prices)[0], 1)
+        self.assertEqual(self.check_files(2026), 1)
+        self.api.fail_on = None
+        code, urls = self.run_loader(*prices)
+        self.assertEqual((code, self.ranges(urls)), (0, ["2026-02-01 to 2026-02-28", "2026-03-01 to 2026-03-10"]))
+        self.assertEqual(self.check_files(2026), 0)
 
     def test_damaged_file_is_downloaded_again(self):
         one_year = ("--source", "prices", "--from-year", "2020", "--to-year", "2020")
@@ -329,9 +400,9 @@ class Loading(unittest.TestCase):
         self.assertEqual(len(self.run_loader(*one_year)[1]), 0)
 
     def test_interrupted_run_leaves_no_broken_file(self):
-        one_year = ("--source", "prices", "--from-year", "2026", "--to-year", "2026")
+        one_year = ("--source", "weather", "--from-year", "2026", "--to-year", "2026")
         self.run_loader(*one_year)
-        folder = self.root / "prices" / "year=2026"
+        folder = self.root / "weather" / "year=2026"
         old_body = storage.load(folder)[0]
         self.now += timedelta(days=1)
 
@@ -367,11 +438,13 @@ class Loading(unittest.TestCase):
     def test_bad_response_is_not_saved_and_keeps_the_old_file(self):
         current = ("--source", "prices", "--from-year", "2026")
         self.run_loader(*current)
-        old = storage.load(self.root / "prices" / "year=2026")
+        folder = self.root / "prices" / "year=2026" / "month=03"
+        old = storage.load(folder)
+        self.assertIsNotNone(old)
         for body in (b"<html>oops</html>", b"{}", b"[]", b'{"bidding_zone": "DE-LU", "data": []}'):
             with self.subTest(body), mock.patch.object(self.api, "get", return_value=body):
                 self.assertEqual(self.run_loader(*current)[0], 1)
-                self.assertEqual(storage.load(self.root / "prices" / "year=2026"), old)
+                self.assertEqual(storage.load(folder), old)
 
     def test_bad_years_are_refused(self):
         for years in (("2018", "2020"), ("2021", "2020"), ("2020", "2027")):

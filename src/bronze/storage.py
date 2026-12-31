@@ -1,7 +1,8 @@
-"""One folder per source and year, holding the raw response and its manifest.
+"""One folder per response, holding the raw body and its manifest.
 
-data/bronze/prices/year=2019/response.json.gz   the exact response body, compressed
-data/bronze/prices/year=2019/_manifest.json     where it came from
+data/bronze/prices/year=2019/response.json.gz            the exact response body, compressed
+data/bronze/prices/year=2019/_manifest.json              where it came from
+data/bronze/prices/year=2027/month=01/response.json.gz   prices of the current year come by month
 
 Spark reads `year=2019` as a column and ignores files that start with an underscore.
 """
@@ -16,6 +17,17 @@ from pathlib import Path
 
 def year_folder(root: Path, source: str, year: int) -> Path:
     return root / source / f"year={year}"
+
+
+def month_folder(root: Path, source: str, year: int, month: int) -> Path:
+    return year_folder(root, source, year) / f"month={month:02}"
+
+
+def folders(root: Path, source: str, year: int) -> list[Path]:
+    """Every folder of a year that holds files, even damaged ones, in date order."""
+    year_first = year_folder(root, source, year)
+    found = [year_first, *sorted(year_first.glob("month=*"))]
+    return [folder for folder in found if any(folder.glob("*.gz")) or any(folder.glob("_manifest.json"))]
 
 
 def write_atomically(path: Path, content: bytes) -> None:
@@ -38,6 +50,12 @@ def save(folder: Path, body: bytes, manifest: dict) -> None:
         folder / "_manifest.json",
         json.dumps(manifest, indent=2, ensure_ascii=False).encode() + b"\n",
     )
+
+
+def remove(folder: Path) -> None:
+    """Delete the response and manifest in this folder, but nothing in folders below it."""
+    for name in ("response.json.gz", "_manifest.json"):
+        (folder / name).unlink(missing_ok=True)
 
 
 def load(folder: Path) -> tuple[bytes, dict] | None:
