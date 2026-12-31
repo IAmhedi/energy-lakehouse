@@ -21,6 +21,22 @@ services:
       PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and choose a password}
     command: python3 -m src.gold.build
 
+  # Predicts the next day's prices from Gold.
+  forecast:
+    build: docker/forecast
+    image: energy-lakehouse-forecast
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: energy
+      PGDATABASE: energy
+      PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and choose a password}
+    command: python3 -m src.forecast.predict
+
   # Serves Gold to Power BI. Only this computer can reach it.
   postgres:
     image: postgres:18.7-alpine

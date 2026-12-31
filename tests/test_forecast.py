@@ -1,0 +1,193 @@
+"""Forecast tests. The publishing test also needs PostgreSQL.
+
+docker compose run --rm forecast python3 -m unittest tests.test_forecast
+"""
+
+import io
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date, datetime, timezone
+from pathlib import Path
+from unittest import mock
+
+try:
+    import numpy as np
+    import pandas as pd
+    import psycopg
+    import sklearn  # noqa: F401
+except ImportError:
+    raise unittest.SkipTest("scikit-learn is not installed; run these tests in the forecast container")
+
+from src.forecast import evaluate, models, predict, store
+
+
+def feature_rows(start, end, next_day=True):
+    """Hourly rows like Gold's, with random inputs and an answer that follows a simple rule."""
+    days = pd.date_range(start, end, freq="D")
+    random = np.random.default_rng(1)
+    rows = pd.DataFrame({"german_date": days.repeat(24), "german_hour": np.tile(range(24), len(days))})
+    # German winter time is enough here: Gold's own tests cover the clock changes.
+    rows.insert(0, "hour_utc", (rows.german_date + pd.to_timedelta(rows.german_hour - 1, "h")).dt.tz_localize("UTC"))
+    rows["month"], rows["weekday"] = rows.german_date.dt.month, rows.german_date.dt.day_of_week + 1
+    rows["is_weekend"], rows["is_holiday"] = rows.weekday >= 6, False
+    for name in models.PRICES:
+        rows[name] = random.uniform(0, 200, len(rows)).round(2)
+    rows["price_eur_mwh"] = rows.same_hour_yesterday * 0.5 + rows.german_hour - 30.0 * rows.is_weekend
+    if next_day:
+        rows.loc[rows.german_date == days[-1], "price_eur_mwh"] = np.nan
+    return rows
+
+
+class Scores(unittest.TestCase):
+    def test_known_answer(self):
+        real = pd.DataFrame({
+            "hour_utc": range(12),
+            "german_date": pd.to_datetime(["2026-01-01"] * 6 + ["2026-01-02"] * 6),
+            "price_eur_mwh": [1.0, 2, 3, 4, 5, 6, 10, 10, 10, 10, 10, 90],
+        })
+        # Day 1: picks hours 2 to 5 instead of 0 to 3. Day 2: all equal, so the first four count.
+        predicted = pd.Series([9.0, 8, 3, 4, 5, 6, 10, 10, 10, 10, 10, 10])
+        self.assertEqual(evaluate.score(real, predicted), {
+            "average_error": round((8 + 6 + 80) / 12, 2),
+            "price_in_4_hours": (4.5 + 10) / 2,
+            "best_possible_price": (2.5 + 10) / 2,
+            "right_hours_of_4": 3.0,
+            "days": 2,
+        })
+
+
+class Models(unittest.TestCase):
+    def test_models_learn_a_rule_the_guesses_cannot(self):
+        rows = feature_rows("2024-01-01", "2026-02-28", next_day=False)
+        predictions = evaluate.backtest(rows, 2026)
+        self.assertEqual(set(predictions), {*models.GUESSES, *models.MODELS})
+        real = rows.loc[predictions.index]
+        self.assertEqual(real.german_date.nunique(), 59)
+        errors = {name: evaluate.score(real, predictions[name])["average_error"] for name in predictions}
+        self.assertLess(errors["linear regression"], 1)
+        self.assertLess(errors["gradient boosting"], 5)
+        self.assertGreater(min(errors[name] for name in models.GUESSES), 20)
+
+    def test_the_test_never_learns_from_the_month_it_predicts_or_later(self):
+        rows = feature_rows("2024-01-01", "2026-02-28", next_day=False)
+        changed = rows.copy()
+        changed.loc[changed.german_date >= "2026-02-01", "price_eur_mwh"] = 9999.0
+        before, after = evaluate.backtest(rows, 2026), evaluate.backtest(changed, 2026)
+        pd.testing.assert_frame_equal(before, after)
+        # The check above can fail: January's answers do change February's predictions.
+        changed = rows.copy()
+        changed.loc[changed.german_date.dt.strftime("%Y-%m") == "2026-01", "price_eur_mwh"] = 9999.0
+        after, february = evaluate.backtest(changed, 2026), rows.german_date >= "2026-02-01"
+        self.assertFalse(before[february.loc[before.index]].equals(after[february.loc[before.index]]))
+
+    def test_the_shortcut_for_the_average_gives_the_same_answer(self):
+        rows = feature_rows("2024-01-01", "2026-01-31", next_day=False)
+        day = pd.Timestamp("2026-01-01")
+        direct = models.average_of_both(models.training_rows(rows, day), rows[rows.german_date >= day])
+        np.testing.assert_allclose(evaluate.backtest(rows, 2026)["average of both models"], direct)
+
+    def test_training_uses_the_two_years_before(self):
+        rows = feature_rows("2023-01-01", "2026-03-10", next_day=False)
+        used = models.training_rows(rows, pd.Timestamp("2026-03-01")).german_date
+        self.assertEqual((used.min(), used.max()), (pd.Timestamp("2024-03-01"), pd.Timestamp("2026-02-28")))
+
+
+class Predicting(unittest.TestCase):
+    schema = "forecast_test"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.gold = Path(temporary.name)
+        self.now = datetime(2026, 1, 14, 9, tzinfo=timezone.utc)
+        patcher = mock.patch.object(predict, "utc_now", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def save_features(self, rows):
+        store.save(self.gold, "forecast_features", rows, "overwrite")
+
+    def run_command(self, command=predict):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            code = command.main(["--gold-dir", str(self.gold), "--schema", self.schema])
+        return code, output.getvalue(), errors.getvalue()
+
+    def test_auction_time_follows_german_clocks(self):
+        for day, utc_hour in ((date(2026, 1, 15), 11), (date(2026, 7, 15), 10)):
+            self.assertEqual(
+                predict.auction_closes(day).astimezone(timezone.utc).replace(tzinfo=None),
+                datetime(day.year, day.month, day.day - 1, utc_hour),
+            )
+
+    def test_problems_are_reported(self):
+        self.assertIn("run Gold first", self.run_command()[2])
+        self.save_features(feature_rows("2024-01-01", "2026-01-15", next_day=False))
+        self.assertIn("exactly one day", self.run_command()[2])
+        self.save_features(feature_rows("2024-06-01", "2026-01-15"))
+        code, _, errors = self.run_command()
+        self.assertEqual(code, 1)
+        self.assertIn("needs 2 years", errors)
+        self.assertIsNone(store.read(self.gold, "price_forecast"))
+
+    @unittest.skipUnless(os.environ.get("PGHOST"), "PostgreSQL is not running")
+    def test_forecasts_are_saved_and_never_rewritten(self):
+        self.query(f"DROP SCHEMA IF EXISTS {self.schema} CASCADE; CREATE SCHEMA {self.schema}")
+        self.addCleanup(self.query, f"DROP SCHEMA {self.schema} CASCADE")
+        select = f"SELECT * FROM {self.schema}.price_forecast ORDER BY hour_utc"
+
+        self.save_features(feature_rows("2024-01-01", "2026-01-15"))
+        code, output, errors = self.run_command()
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("Forecast for 2026-01-15", output)
+        self.assertNotIn("NOTE", output)
+        first = self.query(select)
+        self.assertEqual(len(first), 24)
+        self.assertEqual(first[0][:3], (datetime(2026, 1, 14, 23), date(2026, 1, 15), 0))
+        cheapest = {r[2] for r in sorted(first, key=lambda r: (r[3], r[0]))[:4]}
+        self.assertEqual({r[2] for r in first if r[5]}, cheapest)
+        self.assertEqual({r[6:] for r in first}, {(models.CHOSEN, datetime(2026, 1, 14, 9), True)})
+
+        # Later the same day, with other inputs: the first forecast stays.
+        self.now = datetime(2026, 1, 14, 15, tzinfo=timezone.utc)
+        changed = feature_rows("2024-01-01", "2026-01-15")
+        changed["same_hour_yesterday"] += 50
+        self.save_features(changed)
+        code, output, _ = self.run_command()
+        self.assertEqual(code, 0)
+        self.assertIn("already has a forecast", output)
+        self.assertEqual(self.query(select), first)
+
+        # The next day is added, and marked as made too late.
+        self.now = datetime(2026, 1, 15, 15, tzinfo=timezone.utc)
+        self.save_features(feature_rows("2024-01-01", "2026-01-16"))
+        code, output, _ = self.run_command()
+        self.assertIn("NOTE: made after the auction", output)
+        both = self.query(select)
+        self.assertEqual((len(both), both[:24]), (48, first))
+        self.assertEqual({r[8] for r in both[24:]}, {False})
+
+    @unittest.skipUnless(os.environ.get("PGHOST"), "PostgreSQL is not running")
+    def test_the_evaluation_command(self):
+        schema = self.schema = "forecast_scores_test"
+        self.query(f"DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")
+        self.addCleanup(self.query, f"DROP SCHEMA {schema} CASCADE")
+        rows = feature_rows("2024-01-01", "2026-01-15")
+        self.save_features(rows[(rows.german_date < "2025-02-01") | (rows.german_date >= "2025-12-01")])
+        code, output, errors = self.run_command(evaluate)
+        self.assertEqual((code, errors), (0, ""))
+        self.assertIn("2026, the final test", output)
+        self.assertEqual(self.query(f"SELECT count(*), min(days) FROM {schema}.forecast_scores"), [(12, 14)])
+        # The day without prices yet is not part of the test.
+        self.assertEqual(self.query(f"SELECT count(*) FROM {schema}.forecast_test"), [(14 * 24,)])
+
+    def query(self, text):
+        with psycopg.connect() as connection:
+            cursor = connection.execute(text)
+            return cursor.fetchall() if cursor.description else None
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -5,6 +5,7 @@ docker compose run --rm gold
 
 import argparse
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 from pyspark.errors import AnalysisException
@@ -30,9 +31,13 @@ def build(spark: SparkSession, silver: DataFrame) -> dict[str, DataFrame]:
     if not r["rows"]:
         raise GoldError("the Silver table is empty")
 
-    days = spark.createDataFrame(calendar.rows(r["first"], r["last"]), calendar.SCHEMA).cache()
+    # The forecast needs one day more than the prices; the published calendar stops with them,
+    # so the dashboard never offers a day that has no prices.
+    next_day = r["last"] + timedelta(days=1)
+    all_days = spark.createDataFrame(calendar.rows(r["first"], next_day), calendar.SCHEMA).cache()
+    days = all_days.where(F.col("german_date") < next_day).cache()
     hours = transform.price_hours(silver).cache()
-    features = transform.forecast_features(silver, days).cache()
+    features = transform.forecast_features(silver, all_days).cache()
     results = {
         "calendar": quality.check_calendar(days, hours),
         "price_hours": quality.check_price_hours(hours, r["rows"]),

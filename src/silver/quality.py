@@ -1,5 +1,7 @@
 """Checks that must pass before anything is written. Each returns a list of problems."""
 
+from datetime import timedelta
+
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
@@ -10,6 +12,10 @@ LIMITS = {
     "wind_speed_100m_kmh": (0, 250),
     "radiation_previous_hour_wm2": (0, 1400),
 }
+
+
+# Prices are known a day ahead, but weather only after it happened.
+HOURS_WITHOUT_WEATHER = 24
 
 
 def _count(condition):
@@ -84,19 +90,21 @@ def check_joined(joined: DataFrame, prices: DataFrame, weather: DataFrame) -> li
         F.countDistinct("hour_utc").alias("hours"),
         ((F.max(seconds) - F.min(seconds)) / 3600 + 1).alias("span"),
         _count(F.col("price_eur_mwh").isNull()).alias("no_price"),
+        F.max("hour_utc").alias("last"),
     ).first()
     price_hours = prices.select(F.date_trunc("hour", "start_utc")).distinct().count()
     # Price years start at German midnight, an hour before weather years start in UTC.
-    # So hours before the first weather are expected to be empty, and no others.
-    # Radiation comes from the next timestamp, so it is available one hour earlier.
-    first_weather = weather.agg(F.min("time_utc")).first()[0]
+    # Today has prices but no weather yet. Only hours before the first weather and after
+    # the last one may be empty.
+    # Radiation comes from the next timestamp, so it starts and stops one hour earlier.
+    first_weather, last_weather = weather.agg(F.min("time_utc"), F.max("time_utc")).first()
+    hour = timedelta(hours=1)
     no_weather = joined.where(
         (F.col("temperature_c").isNull() | F.col("wind_speed_100m_kmh").isNull())
-        & (F.col("hour_utc") >= F.lit(first_weather))
+        & F.col("hour_utc").between(first_weather, last_weather)
     ).count()
     no_radiation = joined.where(
-        F.col("radiation_wm2").isNull()
-        & (F.col("hour_utc") >= F.lit(first_weather) - F.expr("INTERVAL 1 HOUR"))
+        F.col("radiation_wm2").isNull() & F.col("hour_utc").between(first_weather - hour, last_weather - hour)
     ).count()
 
     problems = []
@@ -105,8 +113,7 @@ def check_joined(joined: DataFrame, prices: DataFrame, weather: DataFrame) -> li
     if r["no_price"]:
         problems.append(f"{r['no_price']} hours without a price")
     if no_weather or no_radiation:
-        problems.append(
-            f"{no_weather} hours without weather and {no_radiation} without radiation; "
-            "refresh both Bronze sources and try again"
-        )
+        problems.append(f"{no_weather} hours without weather and {no_radiation} without radiation")
+    if r["last"] and r["last"] - last_weather > HOURS_WITHOUT_WEATHER * hour:
+        problems.append(f"weather stops at {last_weather}, too long before the prices; refresh both Bronze sources")
     return problems

@@ -274,7 +274,9 @@ class Loading(unittest.TestCase):
     def test_second_run_only_refreshes_the_current_year(self):
         code, urls = self.run_loader("--from-year", "2025")
         self.assertEqual((code, len(urls)), (0, 4))
-        self.assertIn("end=2026-03-09", urls[1])
+        # Today's prices are known since yesterday; today's weather is not finished.
+        self.assertIn("end=2026-03-10", urls[1])
+        self.assertIn("end_date=2026-03-09", urls[3])
         before = self.files()
         code, urls = self.run_loader("--from-year", "2025")
         self.assertEqual((code, len(urls)), (0, 2))
@@ -288,9 +290,13 @@ class Loading(unittest.TestCase):
             with self.subTest(day=day):
                 self.assertEqual(len(self.run_loader(*only_2025)[1]), requests)
 
-    def test_nothing_to_load_on_new_years_day(self):
+    def test_new_years_day_has_prices_but_no_weather_yet(self):
         self.now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
-        self.assertEqual(self.run_loader("--from-year", "2026"), (0, []))
+        code, urls = self.run_loader("--from-year", "2026")
+        self.assertEqual((code, len(urls)), (0, 1))
+        self.assertIn("start=2026-01-01&end=2026-01-01", urls[0])
+        with mock.patch.object(check, "FIRST_YEAR", 2026):
+            self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
 
     def test_damaged_file_is_downloaded_again(self):
         one_year = ("--source", "prices", "--from-year", "2020", "--to-year", "2020")
@@ -355,6 +361,12 @@ class Loading(unittest.TestCase):
     def test_check_command(self):
         with mock.patch.object(check, "FIRST_YEAR", 2025):
             self.run_loader("--from-year", "2025")
+            self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
+            # Files saved by the first version of the loader have no last_day.
+            folder = self.root / "weather" / "year=2026"
+            body, manifest = storage.load(folder)
+            del manifest["last_day"]
+            storage.save(folder, body, manifest)
             self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
             (self.root / "weather" / "year=2025" / "response.json.gz").unlink()
             self.assertEqual(check.main(["--data-dir", str(self.root)]), 1)

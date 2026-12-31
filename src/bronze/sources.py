@@ -122,6 +122,7 @@ class Source:
     name: str
     url: Callable[[date, date], str]
     check: Callable[[bytes, date, date], dict]
+    days_behind: int  # how old the newest complete day is
     seconds_between_requests: float
     licence: str
     details: dict
@@ -132,6 +133,7 @@ SOURCES = {
         name="prices",
         url=price_url,
         check=check_prices,
+        days_behind=0,  # today's prices were already set yesterday, around noon
         seconds_between_requests=31,  # limit: about 2 requests a minute
         licence="CC BY 4.0, Bundesnetzagentur | SMARD.de, via energy-charts.info",
         details={"bidding_zone": PRICE_ZONE},
@@ -140,6 +142,7 @@ SOURCES = {
         name="weather",
         url=weather_url,
         check=check_weather,
+        days_behind=1,  # today's weather is still happening
         # One year for five cities counts as about 130 calls; the limit is 600 a minute.
         seconds_between_requests=20,
         licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",

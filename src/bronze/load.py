@@ -31,9 +31,9 @@ def is_finished(manifest: dict, url: str, year: int) -> bool:
 
 
 def load_year(source: Source, year: int, root: Path, downloader: Downloader) -> str:
-    # Yesterday in UTC is a complete day in Germany too, because Germany is ahead of UTC.
-    yesterday = utc_now().date() - timedelta(days=1)
-    start, end = date(year, 1, 1), min(date(year, 12, 31), yesterday)
+    # Germany is ahead of UTC, so today in UTC has always started in Germany too.
+    newest = utc_now().date() - timedelta(days=source.days_behind)
+    start, end = date(year, 1, 1), min(date(year, 12, 31), newest)
     if end < start:
         return "nothing to load yet"
 
@@ -56,6 +56,7 @@ def load_year(source: Source, year: int, root: Path, downloader: Downloader) -> 
             "source": source.name,
             "url": url,
             "fetched_at": fetched_at,
+            "last_day": end.isoformat(),
             "licence": source.licence,
             **source.details,
             **stats,

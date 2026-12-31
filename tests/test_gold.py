@@ -124,8 +124,33 @@ class ForecastFeatures(GoldTest):
         self.assertAlmostEqual(noon.yesterday_highest, default_price(yesterday, 23), places=3)
         self.assertAlmostEqual(noon.yesterday_average, default_price(yesterday, 11.5), places=3)
         self.assertEqual((noon.month, noon.weekday, noon.is_weekend, noon.is_holiday), (6, 1, False, False))
+        self.assertAlmostEqual(noon.same_hour_2_days_ago, default_price(date(2026, 6, 6), 12), places=3)
+        self.assertAlmostEqual(noon.same_hour_week_average, default_price(date(2026, 6, 4), 12), places=3)
+        self.assertAlmostEqual(noon.yesterday_last_hour, default_price(yesterday, 23), places=3)
         # The first week has no week of history, so it is left out.
         self.assertEqual(self.feature_rows(rows, date(2026, 6, 7)), [])
+
+    def test_the_next_day_is_ready_to_predict(self):
+        # Ordinary, 23-hour and 25-hour days, and a new year.
+        for day, hours in (
+            (date(2026, 6, 9), 24), (date(2026, 3, 29), 23), (date(2026, 10, 25), 25), (date(2027, 1, 1), 24),
+        ):
+            with self.subTest(day=day):
+                tables = self.build(silver_rows(day - timedelta(8), day - timedelta(1)))
+                features = tables["forecast_features"]
+                self.assertEqual(features.agg({"german_date": "max"}).first()[0], day)
+                rows = features.where(features.german_date == day).orderBy("hour_utc").collect()
+                self.assertEqual(len(rows), hours)
+                self.assertEqual({r.price_eur_mwh for r in rows}, {None})
+                self.assertEqual({r.is_holiday for r in rows}, {day == date(2027, 1, 1)})
+                self.assertAlmostEqual(
+                    rows[-1].same_hour_yesterday, default_price(day - timedelta(1), 23), places=3)
+                # It has the same inputs as when its prices are known later.
+                later = self.feature_rows(silver_rows(day - timedelta(8), day), day)
+                inputs = lambda found: [tuple(r)[:-1] for r in found]
+                self.assertEqual(inputs(rows), inputs(later))
+                # The dashboard's calendar does not include it.
+                self.assertEqual(tables["calendar"].agg({"german_date": "max"}).first()[0], day - timedelta(1))
 
     def test_clock_changes(self):
         # The day after 02:00 was skipped, 01:00 stands in for it.
@@ -200,7 +225,7 @@ class Publishing(GoldTest):
         self.assertEqual(self.run_command(), (0, ""))
         first = self.contents()
         self.assertEqual({t: len(r) for t, r in first.items()},
-                         {"calendar": 9, "price_hours": 216, "forecast_features": 48})
+                         {"calendar": 9, "price_hours": 216, "forecast_features": 72})
         self.assertEqual(self.run_command(), (0, ""))
         self.assertEqual(self.contents(), first)
 

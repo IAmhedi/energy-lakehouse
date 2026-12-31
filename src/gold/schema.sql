@@ -25,23 +25,26 @@ CREATE TABLE price_hours (
     is_cheapest_4               boolean NOT NULL,
     is_most_expensive_4         boolean NOT NULL,
     is_below_zero               boolean NOT NULL,
-    temperature_c               double precision,   -- empty for the first hour of 2019
-    wind_speed_100m_kmh         double precision,   -- empty for the first hour of 2019
+    temperature_c               double precision,   -- weather is empty for the first hour of 2019
+    wind_speed_100m_kmh         double precision,   -- and for the newest day, which has only prices
     radiation_wm2               double precision
 );
 
 CREATE TABLE forecast_features (
-    hour_utc            timestamp PRIMARY KEY,
-    german_date         date NOT NULL REFERENCES calendar,
-    german_hour         smallint NOT NULL,
-    month               smallint NOT NULL,
-    weekday             smallint NOT NULL,
-    is_weekend          boolean NOT NULL,
-    is_holiday          boolean NOT NULL,
-    same_hour_yesterday double precision NOT NULL,
-    same_hour_last_week double precision NOT NULL,
-    yesterday_average   double precision NOT NULL,
-    yesterday_lowest    double precision NOT NULL,
-    yesterday_highest   double precision NOT NULL,
-    price_eur_mwh       double precision NOT NULL   -- the answer to predict, not an input
+    hour_utc               timestamp PRIMARY KEY,
+    german_date            date NOT NULL,  -- includes the next day, which is not in calendar yet
+    german_hour            smallint NOT NULL,
+    month                  smallint NOT NULL,
+    weekday                smallint NOT NULL,
+    is_weekend             boolean NOT NULL,
+    is_holiday             boolean NOT NULL,
+    same_hour_yesterday    double precision NOT NULL,
+    same_hour_2_days_ago   double precision NOT NULL,
+    same_hour_last_week    double precision NOT NULL,
+    same_hour_week_average double precision NOT NULL,  -- the last 7 days
+    yesterday_average      double precision NOT NULL,
+    yesterday_lowest       double precision NOT NULL,
+    yesterday_highest      double precision NOT NULL,
+    yesterday_last_hour    double precision NOT NULL,
+    price_eur_mwh          double precision            -- the answer to predict; empty for the next day
 );

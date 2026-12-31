@@ -52,12 +52,25 @@ def check_calendar(calendar: DataFrame, hours: DataFrame) -> list[str]:
 
 
 def check_features(features: DataFrame, silver: DataFrame) -> list[str]:
-    first_day = silver.agg(F.min("german_date")).first()[0]
+    first_day, last_day = silver.agg(F.min("german_date"), F.max("german_date")).first()
     expected = silver.where(F.col("german_date") >= F.date_add(F.lit(first_day), HISTORY_DAYS)).count()
-    empty = [F.count(F.when(F.col(c).isNull(), 1)).alias(c) for c in features.columns]
-    r = features.agg(F.count("*").alias("_rows"), F.countDistinct("hour_utc").alias("_keys"), *empty).first()
+    is_next_day = F.col("german_date") > F.lit(last_day)
+    empty = [F.count(F.when(F.col(c).isNull(), 1)).alias(c) for c in features.columns if c != "price_eur_mwh"]
+    r = features.agg(
+        F.count("*").alias("_rows"),
+        F.countDistinct("hour_utc").alias("_keys"),
+        F.count(F.when(is_next_day, 1)).alias("_next"),
+        # Only the day to predict may lack a price, and it must not have one.
+        F.count(F.when(F.col("price_eur_mwh").isNull() != is_next_day, 1)).alias("_answers"),
+        *empty,
+    ).first()
     problems = []
-    if not r["_rows"] == r["_keys"] == expected:
-        problems.append(f"{r['_rows']} rows and {r['_keys']} different hours, expected {expected}")
-    problems += [f"{r[c]} empty values in {c}" for c in features.columns if r[c]]
+    if not r["_rows"] == r["_keys"] == expected + r["_next"]:
+        problems.append(f"{r['_rows']} rows and {r['_keys']} different hours, expected {expected + r['_next']}")
+    has_history = (last_day - first_day).days + 1 >= HISTORY_DAYS
+    if has_history and r["_next"] not in (23, 24, 25):
+        problems.append(f"the day to predict has {r['_next']} hours")
+    if r["_answers"]:
+        problems.append(f"{r['_answers']} hours have a price where none is expected, or the reverse")
+    problems += [f"{r[c]} empty values in {c}" for c in features.columns if c != "price_eur_mwh" and r[c]]
     return problems

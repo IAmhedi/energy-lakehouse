@@ -44,8 +44,9 @@ class SilverTest(unittest.TestCase):
         self.addCleanup(spark.catalog.clearCache)
         self.root = Path(temporary.name)
 
-    def save_bronze(self, start, end, change_prices=None, change_weather=None, cities=tuple(CITIES)):
-        prices, weather = price_payload(start, end), weather_payload(start, end)
+    def save_bronze(self, start, end, change_prices=None, change_weather=None, cities=tuple(CITIES),
+                    weather_end=None):
+        prices, weather = price_payload(start, end), weather_payload(start, weather_end or end)
         for city in weather:  # each hour gets its own number, so a wrong shift is visible
             hours = len(city["hourly"]["time"])
             for column in ("temperature_2m", "wind_speed_100m", "shortwave_radiation"):
@@ -175,13 +176,15 @@ class Failures(SilverTest):
                 self.save_bronze(*self.day, change_weather=change)
                 self.build()
 
-    def test_prices_without_matching_weather_stop_the_build(self):
-        def stop_early(weather):
-            for city in weather:
-                for column in city["hourly"].values():
-                    del column[-6:]
-
-        self.save_bronze(*self.day, change_weather=stop_early)
+    def test_old_weather_stops_the_build(self):
+        # Weather for the newest day is allowed to be missing, but not for longer.
+        self.save_bronze(date(2025, 6, 5), date(2025, 6, 6), weather_end=date(2025, 6, 5))
+        rows = self.build()["price_weather_hourly"].orderBy("hour_utc").collect()
+        self.assertEqual(len(rows), 48)
+        # German days start at 22:00 UTC, and radiation stops one hour earlier.
+        self.assertEqual([r.temperature_c is None for r in rows], [True] * 2 + [False] * 24 + [True] * 22)
+        self.assertEqual([r.radiation_wm2 is None for r in rows], [True] + [False] * 24 + [True] * 23)
+        self.save_bronze(date(2025, 6, 5), date(2025, 6, 7), weather_end=date(2025, 6, 5))
         with self.assertRaisesRegex(build.SilverError, "refresh both Bronze sources"):
             self.build()
 
