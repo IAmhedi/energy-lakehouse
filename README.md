@@ -14,7 +14,7 @@
 
 2026 covers 1 January to 27 December.
 
-> 🚧 Work in progress. The data pipeline, the dashboard and the forecast are ready. A Streamlit page and daily runs come next.
+> 🚧 Work in progress. The data pipeline, the dashboard, the forecast and its web page are ready. Automatic daily runs come next.
 
 ## Plan
 
@@ -25,6 +25,7 @@
 | Gold | Serves ready-to-use tables for BI and AI | Ready |
 | Dashboard | Shows when electricity is cheap and expensive | Ready |
 | Forecast | Predicts the next day's prices | Ready |
+| Web page | Shows the forecast and how far it can be trusted | Ready |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -210,6 +211,23 @@ The model was chosen on 2025, then tested on 2026 (1 January to 27 December). It
 **Why two models?** Linear regression is easy to explain; gradient boosting finds patterns that are not straight lines. They make different mistakes, so their average beats both.
 
 **Why not Spark?** About 70,000 rows fit easily in one small Python program. It starts faster and needs less memory.
+
+## Open the forecast page
+
+```powershell
+docker compose up -d app
+```
+
+Then open http://localhost:8501. It shows the next day's cheapest hours, compares the predicted and real prices of any day in the test, and gives the model's score, including its worst day. Stop it with `docker compose stop app`.
+
+Run its tests:
+
+```powershell
+docker compose run --rm app python3 -m unittest tests.test_app
+```
+
+- **It only reads PostgreSQL,** and its connection is read-only, so opening the page never changes anything.
+- **Only this computer can reach it.** Putting it online would need hosting, and a check of the weather licence below.
 
 ## Open the dashboard
 

@@ -38,6 +38,29 @@ services:
       OMP_NUM_THREADS: 4  # more only makes the threads wait for each other
     command: python3 -m src.forecast.predict
 
+  # Shows the forecast at http://localhost:8501. Only this computer can reach it.
+  app:
+    build: docker/app
+    image: energy-lakehouse-app
+    volumes:
+      - ./src:/app/src:ro
+      - ./tests:/app/tests:ro
+    ports:
+      - "127.0.0.1:8501:8501"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: energy
+      PGDATABASE: energy
+      PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and choose a password}
+      PGOPTIONS: -c default_transaction_read_only=on  # the page can never change data
+    command: >
+      streamlit run src/app/page.py --server.address=0.0.0.0 --server.headless=true
+      --browser.gatherUsageStats=false --client.toolbarMode=minimal
+      --theme.base=light --theme.primaryColor=#6a4ce2 --theme.textColor=#191919
+
   # Serves Gold to Power BI. Only this computer can reach it.
   postgres:
     image: postgres:18.7-alpine
