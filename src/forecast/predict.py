@@ -13,7 +13,7 @@ import pandas as pd
 
 from src.forecast import store
 from src.forecast.evaluate import cheapest_hours
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, MODELS, SIMPLE_GUESS, TRAINING_YEARS, training_rows
+from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, TRAINING_YEARS, predict_all, training_rows
 
 GERMANY = ZoneInfo("Europe/Berlin")
 
@@ -36,7 +36,7 @@ def forecast(rows: pd.DataFrame, now: datetime) -> pd.DataFrame:
     if past["german_date"].nunique() < TRAINING_YEARS * 365:
         raise store.ForecastError(f"the model needs {TRAINING_YEARS} years of prices before {day.date()}")
     table = new[["hour_utc", "german_date", "german_hour"]].assign(
-        predicted_eur_mwh=MODELS[CHOSEN](past, new).round(2),
+        predicted_eur_mwh=predict_all(past, new, weather=True)[CHOSEN].round(2),
         simple_guess_eur_mwh=GUESSES[SIMPLE_GUESS](past, new).round(2),
     )
     return table.assign(

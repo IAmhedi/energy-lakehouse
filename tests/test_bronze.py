@@ -15,8 +15,7 @@ from unittest import mock
 from src.bronze import check, load, storage
 from src.bronze.download import Downloader, DownloadError, retry_after_seconds
 from src.bronze.sources import (
-    CITIES, SOURCES, WEATHER_VARIABLES, IncompleteResponse, check_prices, check_weather,
-    price_url, weather_url,
+    CITIES, FORECAST_VARIABLES, SOURCES, WEATHER_VARIABLES, IncompleteResponse, check_prices, price_url,
 )
 
 CET, CEST = timezone(timedelta(hours=1)), timezone(timedelta(hours=2))
@@ -45,14 +44,14 @@ def price_payload(start, end, quarters_from=date(2025, 10, 1)):
     return {"bidding_zone": "DE-LU", "data": rows}
 
 
-def weather_payload(start, end):
+def weather_payload(start, end, variables=WEATHER_VARIABLES):
     hours = ((end - start).days + 1) * 24
     first = datetime(start.year, start.month, start.day)
     times = [(first + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(hours)]
     return [
         {
             "latitude": lat + 0.02, "longitude": lon - 0.02, "utc_offset_seconds": 0,
-            "hourly": {"time": list(times), **{v: [1.0] * hours for v in WEATHER_VARIABLES}},
+            "hourly": {"time": list(times), **{v: [1.0] * hours for v in variables}},
         }
         for lat, lon in CITIES.values()
     ]
@@ -101,7 +100,10 @@ class WeatherChecks(unittest.TestCase):
 
     def test_complete(self):
         body = encode(weather_payload(self.start, self.end))
-        self.assertEqual(check_weather(body, self.start, self.end)["rows"], 4 * 24 * len(CITIES))
+        self.assertEqual(SOURCES["weather"].check(body, self.start, self.end)["rows"], 4 * 24 * len(CITIES))
+        # Measured weather must never pass for a forecast.
+        with self.assertRaises(KeyError):
+            SOURCES["weather_forecast"].check(body, self.start, self.end)
 
     def test_bad_responses_are_rejected(self):
         cases = {
@@ -116,7 +118,7 @@ class WeatherChecks(unittest.TestCase):
             payload = weather_payload(self.start, self.end)
             change(payload)
             with self.subTest(name), self.assertRaises(IncompleteResponse):
-                check_weather(encode(payload), self.start, self.end)
+                SOURCES["weather"].check(encode(payload), self.start, self.end)
 
 
 class Urls(unittest.TestCase):
@@ -126,7 +128,11 @@ class Urls(unittest.TestCase):
             price_url(start, end),
             "https://api.energy-charts.info/v2/price?bzn=DE-LU&start=2019-01-01&end=2019-12-31",
         )
-        url = weather_url(start, end)
+        url = SOURCES["weather_forecast"].url(start, end)
+        self.assertTrue(url.startswith("https://previous-runs-api.open-meteo.com/v1/forecast?"))
+        self.assertIn("hourly=temperature_2m_previous_day2,wind_speed_100m_previous_day2,shortwave_", url)
+        url = SOURCES["weather"].url(start, end)
+        self.assertTrue(url.startswith("https://archive-api.open-meteo.com/v1/archive?"))
         self.assertIn("latitude=53.55,52.52,50.94,50.11,48.14&", url)
         self.assertIn("hourly=temperature_2m,wind_speed_100m,shortwave_radiation&timezone=UTC", url)
 
@@ -226,7 +232,8 @@ class FakeDownloader:
         if "bzn" in parts:
             return encode(price_payload(date.fromisoformat(parts["start"]), date.fromisoformat(parts["end"])))
         return encode(weather_payload(
-            date.fromisoformat(parts["start_date"]), date.fromisoformat(parts["end_date"])))
+            date.fromisoformat(parts["start_date"]), date.fromisoformat(parts["end_date"]),
+            FORECAST_VARIABLES if "previous-runs" in url else WEATHER_VARIABLES))
 
 
 class Loading(unittest.TestCase):
@@ -273,13 +280,14 @@ class Loading(unittest.TestCase):
 
     def test_second_run_only_refreshes_the_current_year(self):
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 4))
-        # Today's prices are known since yesterday; today's weather is not finished.
+        self.assertEqual((code, len(urls)), (0, 6))
+        # Today's prices are known, today's weather is not finished, and tomorrow is forecast.
         self.assertIn("end=2026-03-10", urls[1])
         self.assertIn("end_date=2026-03-09", urls[3])
+        self.assertIn("end_date=2026-03-11", urls[5])
         before = self.files()
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 2))
+        self.assertEqual((code, len(urls)), (0, 3))
         self.assertTrue(all("2026-01-01" in url for url in urls))
         self.assertEqual(self.files(), before)
 
@@ -293,10 +301,24 @@ class Loading(unittest.TestCase):
     def test_new_years_day_has_prices_but_no_weather_yet(self):
         self.now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
         code, urls = self.run_loader("--from-year", "2026")
-        self.assertEqual((code, len(urls)), (0, 1))
+        self.assertEqual((code, len(urls)), (0, 2))
         self.assertIn("start=2026-01-01&end=2026-01-01", urls[0])
+        self.assertIn("start_date=2026-01-01&end_date=2026-01-02", urls[1])
         with mock.patch.object(check, "FIRST_YEAR", 2026):
             self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
+
+    def test_on_31_december_only_the_forecast_reaches_the_new_year(self):
+        self.now = datetime(2025, 12, 31, 8, tzinfo=timezone.utc)
+        code, urls = self.run_loader("--from-year", "2025")
+        self.assertEqual((code, len(urls)), (0, 4))
+        self.assertIn("start_date=2026-01-01&end_date=2026-01-01", urls[3])
+        with mock.patch.object(check, "FIRST_YEAR", 2025):
+            self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)
+
+    def test_forecasts_start_with_the_first_complete_day(self):
+        code, urls = self.run_loader("--source", "weather_forecast", "--from-year", "2023", "--to-year", "2024")
+        self.assertEqual((code, len(urls)), (0, 1))
+        self.assertIn("start_date=2024-02-18&end_date=2024-12-31", urls[0])
 
     def test_damaged_file_is_downloaded_again(self):
         one_year = ("--source", "prices", "--from-year", "2020", "--to-year", "2020")

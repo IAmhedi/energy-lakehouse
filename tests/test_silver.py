@@ -19,7 +19,7 @@ except ImportError:
 from pyspark.sql import functions as F
 
 from src.bronze import storage
-from src.bronze.sources import CITIES
+from src.bronze.sources import CITIES, FORECAST_VARIABLES
 from src.silver import build, quality, session
 from tests.test_bronze import encode, price_payload, weather_payload
 
@@ -45,7 +45,7 @@ class SilverTest(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def save_bronze(self, start, end, change_prices=None, change_weather=None, cities=tuple(CITIES),
-                    weather_end=None):
+                    weather_end=None, change_forecast=None):
         prices, weather = price_payload(start, end), weather_payload(start, weather_end or end)
         for city in weather:  # each hour gets its own number, so a wrong shift is visible
             hours = len(city["hourly"]["time"])
@@ -61,6 +61,19 @@ class SilverTest(unittest.TestCase):
             self.root / "bronze/weather" / f"year={start.year}",
             encode(weather),
             {"rows": weather_rows, "cities_in_response_order": list(cities)},
+        )
+        # Forecasts reach one day further, and use other numbers than the real weather.
+        forecast = weather_payload(start, end + timedelta(days=1), FORECAST_VARIABLES)
+        hours = len(forecast[0]["hourly"]["time"])
+        for city in forecast:
+            for column in FORECAST_VARIABLES:
+                city["hourly"][column] = [float(i % 30 + 1) for i in range(hours)]
+        if change_forecast:
+            change_forecast(forecast)
+        storage.save(
+            self.root / "bronze/weather_forecast" / f"year={start.year}",
+            encode(forecast),
+            {"rows": len(CITIES) * hours, "cities_in_response_order": list(CITIES)},
         )
 
     def build(self):
@@ -139,6 +152,16 @@ class Rules(SilverTest):
         self.assertEqual(tables["price_weather_hourly"].where("hour_utc = '2024-06-01'").first().temperature_c, 2.0)
 
 
+    def test_forecasts_are_kept_apart_from_real_weather(self):
+        self.save_bronze(date(2025, 6, 5), date(2025, 6, 5))
+        tables = self.build()
+        noon = lambda t: tables[t].where("time_utc = '2025-06-05 12:00:00' AND city = 'Berlin'").first()
+        self.assertEqual(noon("weather_hourly").temperature_c, 12.0)
+        self.assertEqual(tuple(noon("weather_forecast_hourly"))[2:], (13.0, 13.0, 13.0))
+        self.assertEqual(tables["weather_hourly"].count(), 24 * 5)
+        self.assertEqual(tables["weather_forecast_hourly"].count(), 48 * 5)
+
+
 class Failures(SilverTest):
     day = (date(2025, 10, 5), date(2025, 10, 5))
 
@@ -175,6 +198,12 @@ class Failures(SilverTest):
             with self.subTest(name), self.assertRaisesRegex(build.SilverError, reason):
                 self.save_bronze(*self.day, change_weather=change)
                 self.build()
+
+    def test_bad_forecasts_stop_the_build(self):
+        self.save_bronze(
+            *self.day, change_forecast=lambda w: w[0]["hourly"]["wind_speed_100m_previous_day2"].__setitem__(3, None))
+        with self.assertRaisesRegex(build.SilverError, "weather_forecast_hourly: 1 empty values"):
+            self.build()
 
     def test_old_weather_stops_the_build(self):
         # Weather for the newest day is allowed to be missing, but not for longer.

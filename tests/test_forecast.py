@@ -34,7 +34,11 @@ def feature_rows(start, end, next_day=True):
     rows["is_weekend"], rows["is_holiday"] = rows.weekday >= 6, False
     for name in models.PRICES:
         rows[name] = random.uniform(0, 200, len(rows)).round(2)
+    for name in models.WEATHER:
+        rows[name] = random.uniform(0, 60, len(rows)).round(1)
+        rows.loc[rows.german_date < "2024-02-01", name] = np.nan  # before the archive starts
     rows["price_eur_mwh"] = rows.same_hour_yesterday * 0.5 + rows.german_hour - 30.0 * rows.is_weekend
+    rows["price_eur_mwh"] -= rows.forecast_wind_speed_100m_kmh.fillna(30.0)
     if next_day:
         rows.loc[rows.german_date == days[-1], "price_eur_mwh"] = np.nan
     return rows
@@ -62,12 +66,16 @@ class Models(unittest.TestCase):
     def test_models_learn_a_rule_the_guesses_cannot(self):
         rows = feature_rows("2024-01-01", "2026-02-28", next_day=False)
         predictions = evaluate.backtest(rows, 2026)
-        self.assertEqual(set(predictions), {*models.GUESSES, *models.MODELS})
+        self.assertEqual(set(predictions), {*models.GUESSES} | {
+            f"{name}, {weather}" for weather in ("with weather", "without weather")
+            for name in ("linear regression", "gradient boosting", "average of both")})
         real = rows.loc[predictions.index]
         self.assertEqual(real.german_date.nunique(), 59)
         errors = {name: evaluate.score(real, predictions[name])["average_error"] for name in predictions}
-        self.assertLess(errors["linear regression"], 1)
-        self.assertLess(errors["gradient boosting"], 5)
+        self.assertLess(errors["linear regression, with weather"], 1)
+        self.assertLess(errors["gradient boosting, with weather"], 6)
+        # Wind moves these prices by up to 30 either way, which only the weather models can know.
+        self.assertGreater(errors["average of both, without weather"], 10)
         self.assertGreater(min(errors[name] for name in models.GUESSES), 20)
 
     def test_the_test_never_learns_from_the_month_it_predicts_or_later(self):
@@ -81,12 +89,6 @@ class Models(unittest.TestCase):
         changed.loc[changed.german_date.dt.strftime("%Y-%m") == "2026-01", "price_eur_mwh"] = 9999.0
         after, february = evaluate.backtest(changed, 2026), rows.german_date >= "2026-02-01"
         self.assertFalse(before[february.loc[before.index]].equals(after[february.loc[before.index]]))
-
-    def test_the_shortcut_for_the_average_gives_the_same_answer(self):
-        rows = feature_rows("2024-01-01", "2026-01-31", next_day=False)
-        day = pd.Timestamp("2026-01-01")
-        direct = models.average_of_both(models.training_rows(rows, day), rows[rows.german_date >= day])
-        np.testing.assert_allclose(evaluate.backtest(rows, 2026)["average of both models"], direct)
 
     def test_training_uses_the_two_years_before(self):
         rows = feature_rows("2023-01-01", "2026-03-10", next_day=False)
@@ -179,7 +181,7 @@ class Predicting(unittest.TestCase):
         code, output, errors = self.run_command(evaluate)
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("2026, the final test", output)
-        self.assertEqual(self.query(f"SELECT count(*), min(days) FROM {schema}.forecast_scores"), [(12, 14)])
+        self.assertEqual(self.query(f"SELECT count(*), min(days) FROM {schema}.forecast_scores"), [(18, 14)])
         # The day without prices yet is not part of the test.
         self.assertEqual(self.query(f"SELECT count(*) FROM {schema}.forecast_test"), [(14 * 24,)])
 

@@ -3,10 +3,15 @@
 from pyspark.sql import DataFrame, Window
 from pyspark.sql import functions as F
 
-from src.silver.transform import add_german_time
+from src.silver.transform import add_german_time, average_weather
 
 HOURS_PER_GROUP = 4  # "cheap" and "expensive" mean the 4 lowest and 4 highest hours of a day
 HISTORY_DAYS = 7  # the forecast looks back one week
+WEATHER_FORECASTS = [
+    f"forecast_{name}{when}"
+    for when in ("", "_day_before")
+    for name in ("temperature_c", "wind_speed_100m_kmh", "radiation_wm2")
+]
 
 
 def price_hours(silver: DataFrame) -> DataFrame:
@@ -33,15 +38,16 @@ def price_hours(silver: DataFrame) -> DataFrame:
     )
 
 
-def forecast_features(silver: DataFrame, calendar: DataFrame) -> DataFrame:
+def forecast_features(silver: DataFrame, calendar: DataFrame, weather_forecast: DataFrame) -> DataFrame:
     """One row per hour to predict, holding only facts known before the auction.
 
     The auction for a day closes around noon the day before. By then every price of that day
-    before is known, because it was set another day earlier. Its weather is not known, so no
-    weather is used here. price_eur_mwh is the answer to predict, never an input. The last day
-    is the one after the newest price: its answer is still empty.
+    before is known, because it was set another day earlier. Its weather is not known, so only
+    forecasts made 48 hours ahead are used, never the real weather. price_eur_mwh is the answer
+    to predict, never an input. The last day is the one after the newest price: its answer is
+    still empty.
 
-    calendar must include that extra day.
+    calendar must include that extra day. Weather forecasts are empty before the archive starts.
     """
     hours = silver.select("hour_utc", "german_date", "german_hour", "price_eur_mwh")
     first_day, last_day, last_hour = hours.agg(
@@ -82,9 +88,17 @@ def forecast_features(silver: DataFrame, calendar: DataFrame) -> DataFrame:
         F.max("price_eur_mwh").alias("yesterday_highest"),
         F.max_by("price_eur_mwh", "hour_utc").alias("yesterday_last_hour"),
     )
+    forecast = average_weather(weather_forecast)
+    # Yesterday's prices came with yesterday's weather, so the change in weather matters.
+    day_before = forecast.withColumn("hour_utc", F.col("hour_utc") + F.expr("INTERVAL 24 HOURS"))
+    for name in ("temperature_c", "wind_speed_100m_kmh", "radiation_wm2"):
+        forecast = forecast.withColumnRenamed(name, f"forecast_{name}")
+        day_before = day_before.withColumnRenamed(name, f"forecast_{name}_day_before")
     return (
         to_predict.join(by_hour, key, "left")
         .join(by_day, "german_date", "left")
+        .join(forecast, "hour_utc", "left")
+        .join(day_before, "hour_utc", "left")
         .join(calendar, "german_date", "left")
         .where(F.col("german_date") >= F.date_add(F.lit(first_day), HISTORY_DAYS))
         .select(
@@ -103,6 +117,7 @@ def forecast_features(silver: DataFrame, calendar: DataFrame) -> DataFrame:
             "yesterday_lowest",
             "yesterday_highest",
             "yesterday_last_hour",
+            *WEATHER_FORECASTS,
             "price_eur_mwh",
         )
     )

@@ -35,6 +35,7 @@ services:
       PGUSER: energy
       PGDATABASE: energy
       PGPASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and choose a password}
+      OMP_NUM_THREADS: 4  # more only makes the threads wait for each other
     command: python3 -m src.forecast.predict
 
   # Serves Gold to Power BI. Only this computer can reach it.

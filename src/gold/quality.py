@@ -3,7 +3,7 @@
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-from src.gold.transform import HISTORY_DAYS, HOURS_PER_GROUP
+from src.gold.transform import HISTORY_DAYS, HOURS_PER_GROUP, WEATHER_FORECASTS
 
 
 def check_price_hours(hours: DataFrame, silver_rows: int) -> list[str]:
@@ -51,11 +51,16 @@ def check_calendar(calendar: DataFrame, hours: DataFrame) -> list[str]:
     return problems
 
 
-def check_features(features: DataFrame, silver: DataFrame) -> list[str]:
+def check_features(features: DataFrame, silver: DataFrame, weather_forecast: DataFrame) -> list[str]:
     first_day, last_day = silver.agg(F.min("german_date"), F.max("german_date")).first()
     expected = silver.where(F.col("german_date") >= F.date_add(F.lit(first_day), HISTORY_DAYS)).count()
     is_next_day = F.col("german_date") > F.lit(last_day)
-    empty = [F.count(F.when(F.col(c).isNull(), 1)).alias(c) for c in features.columns if c != "price_eur_mwh"]
+    always = [c for c in features.columns if c not in ("price_eur_mwh", *WEATHER_FORECASTS)]
+    # From the second day of the archive on, today's and the day before's forecasts must be there.
+    archive_start = weather_forecast.agg(F.min("time_utc")).first()[0]
+    has_forecast = F.col("hour_utc") >= F.lit(archive_start) + F.expr("INTERVAL 24 HOURS")
+    empty = [F.count(F.when(F.col(c).isNull(), 1)).alias(c) for c in always]
+    empty += [F.count(F.when(F.col(c).isNull() & has_forecast, 1)).alias(c) for c in WEATHER_FORECASTS]
     r = features.agg(
         F.count("*").alias("_rows"),
         F.countDistinct("hour_utc").alias("_keys"),
@@ -72,5 +77,5 @@ def check_features(features: DataFrame, silver: DataFrame) -> list[str]:
         problems.append(f"the day to predict has {r['_next']} hours")
     if r["_answers"]:
         problems.append(f"{r['_answers']} hours have a price where none is expected, or the reverse")
-    problems += [f"{r[c]} empty values in {c}" for c in features.columns if c != "price_eur_mwh" and r[c]]
+    problems += [f"{r[c]} empty values in {c}" for c in (*always, *WEATHER_FORECASTS) if r[c]]
     return problems

@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.forecast import store
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, MODELS, SIMPLE_GUESS, training_rows
+from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, predict_all, training_rows
 
 CHOICE_YEAR, TEST_YEAR = 2025, 2026
 HOURS = 4
@@ -24,13 +24,8 @@ def backtest(rows: pd.DataFrame, year: int) -> pd.DataFrame:
         past = training_rows(known, pd.Timestamp(year, month, 1))
         questions = new.drop(columns=ANSWER)  # a model cannot use an answer it never sees
         predicted = {name: guess(past, questions) for name, guess in GUESSES.items()}
-        # The average needs both models, so reuse them instead of training twice.
-        linear, boosting = (MODELS[name](past, questions) for name in ("linear regression", "gradient boosting"))
-        predicted |= {
-            "linear regression": linear,
-            "gradient boosting": boosting,
-            "average of both models": (linear + boosting) / 2,
-        }
+        for weather in (False, True):
+            predicted |= predict_all(past, questions, weather)
         parts.append(pd.DataFrame(predicted))
     return pd.concat(parts)
 
@@ -69,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
             scores += found
             table = pd.DataFrame(found).drop(columns="year").set_index("model")
             print(f"{year}, {'used to choose the model' if year == CHOICE_YEAR else 'the final test'}\n{table.to_string()}\n")
-            best = table.loc[list(MODELS), "average_error"].idxmin()
+            best = table["average_error"].drop(list(GUESSES)).idxmin()
             if year == CHOICE_YEAR and best != CHOSEN:
                 print(f"NOTE: {best} was better in {year}, but models.py uses {CHOSEN}\n")
         test = real[["hour_utc", "german_date", "german_hour"]].assign(

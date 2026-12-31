@@ -24,7 +24,7 @@ class GoldError(Exception):
     pass
 
 
-def build(spark: SparkSession, silver: DataFrame) -> dict[str, DataFrame]:
+def build(spark: SparkSession, silver: DataFrame, weather_forecast: DataFrame) -> dict[str, DataFrame]:
     """Build and check all three tables. Nothing is written here."""
     silver = silver.cache()
     r = silver.agg(F.count("*").alias("rows"), F.min("german_date").alias("first"), F.max("german_date").alias("last")).first()
@@ -37,11 +37,11 @@ def build(spark: SparkSession, silver: DataFrame) -> dict[str, DataFrame]:
     all_days = spark.createDataFrame(calendar.rows(r["first"], next_day), calendar.SCHEMA).cache()
     days = all_days.where(F.col("german_date") < next_day).cache()
     hours = transform.price_hours(silver).cache()
-    features = transform.forecast_features(silver, all_days).cache()
+    features = transform.forecast_features(silver, all_days, weather_forecast).cache()
     results = {
         "calendar": quality.check_calendar(days, hours),
         "price_hours": quality.check_price_hours(hours, r["rows"]),
-        "forecast_features": quality.check_features(features, silver),
+        "forecast_features": quality.check_features(features, silver, weather_forecast),
     }
     problems = [f"{table}: {problem}" for table, found in results.items() for problem in found]
     if problems:
@@ -59,7 +59,8 @@ def main(argv: list[str] | None = None) -> int:
     spark = session.create()
     try:
         silver = spark.read.format("delta").load(str(args.silver_dir / "price_weather_hourly"))
-        tables = build(spark, silver)
+        weather_forecast = spark.read.format("delta").load(str(args.silver_dir / "weather_forecast_hourly"))
+        tables = build(spark, silver, weather_forecast)
         for name, table in tables.items():
             session.save(table, args.gold_dir / name, SORT_BY[name])
         saved = {name: spark.read.format("delta").load(str(args.gold_dir / name)) for name in tables}

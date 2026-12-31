@@ -1,4 +1,4 @@
-"""Three simple guesses and three models. Each learns from past rows and predicts new ones.
+"""Three simple guesses, and two models with and without weather forecasts. Each learns from past rows and predicts new ones.
 
 Every function takes (past, new) and returns one price per row of new.
 """
@@ -20,6 +20,16 @@ PRICES = [
     "yesterday_lowest",
     "yesterday_highest",
     "yesterday_last_hour",
+]
+# Forecast 48 hours ahead, so known before the auction. The day before is there because
+# yesterday's prices came with yesterday's weather: what matters is the change.
+WEATHER = [
+    "forecast_temperature_c",
+    "forecast_wind_speed_100m_kmh",
+    "forecast_radiation_wm2",
+    "forecast_temperature_c_day_before",
+    "forecast_wind_speed_100m_kmh_day_before",
+    "forecast_radiation_wm2_day_before",
 ]
 # Older prices describe another market: less solar power, and the 2022 energy crisis.
 # On 2025, two years gave smaller errors than one year or the whole history.
@@ -44,17 +54,24 @@ def half_of_each(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
     return (new["same_hour_yesterday"] + new["same_hour_week_average"]) / 2
 
 
-def linear_regression(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
+def with_weather(past: pd.DataFrame) -> pd.DataFrame:
+    """Weather forecasts begin in February 2024. Older rows cannot teach a model about weather."""
+    return past.dropna(subset=WEATHER)
+
+
+def linear_regression(past: pd.DataFrame, new: pd.DataFrame, weather: bool = True) -> pd.Series:
     """One regression per hour of the day, because 03:00 and 13:00 follow different rules.
 
     Huber regression is a linear regression that extreme prices cannot pull too far.
     """
-    inputs = [*PRICES, "weekday", "month", "is_holiday"]
+    numbers = [*PRICES, *WEATHER] if weather else PRICES
+    past = with_weather(past) if weather else past
+    inputs = [*numbers, "weekday", "month", "is_holiday"]
     parts = []
     for hour, rows in new.groupby("german_hour"):
         model = make_pipeline(
             make_column_transformer(
-                (StandardScaler(), PRICES),
+                (StandardScaler(), numbers),
                 (OneHotEncoder(handle_unknown="ignore"), ["weekday", "month"]),
                 remainder="passthrough",
             ),
@@ -66,9 +83,10 @@ def linear_regression(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
     return pd.concat(parts).reindex(new.index)
 
 
-def gradient_boosting(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
+def gradient_boosting(past: pd.DataFrame, new: pd.DataFrame, weather: bool = True) -> pd.Series:
     """Many small decision trees, each correcting the mistakes of those before it."""
-    inputs = [*PRICES, "german_hour", "weekday", "month", "is_holiday"]
+    past = with_weather(past) if weather else past
+    inputs = [*PRICES, *(WEATHER if weather else []), "german_hour", "weekday", "month", "is_holiday"]
     model = HistGradientBoostingRegressor(
         loss="absolute_error",
         categorical_features=["weekday"],
@@ -78,9 +96,15 @@ def gradient_boosting(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
     return pd.Series(model.fit(past[inputs], past[ANSWER]).predict(new[inputs]), new.index)
 
 
-def average_of_both(past: pd.DataFrame, new: pd.DataFrame) -> pd.Series:
-    """The two models make different mistakes, and averaging cancels part of them."""
-    return (linear_regression(past, new) + gradient_boosting(past, new)) / 2
+def predict_all(past: pd.DataFrame, new: pd.DataFrame, weather: bool) -> dict[str, pd.Series]:
+    """Both models and their average. They make different mistakes, and averaging cancels part of them."""
+    label = "with weather" if weather else "without weather"
+    linear, boosting = linear_regression(past, new, weather), gradient_boosting(past, new, weather)
+    return {
+        f"linear regression, {label}": linear,
+        f"gradient boosting, {label}": boosting,
+        f"average of both, {label}": (linear + boosting) / 2,
+    }
 
 
 GUESSES = {
@@ -88,11 +112,6 @@ GUESSES = {
     "average of the last 7 days": week_average,
     "half of each": half_of_each,
 }
-MODELS = {
-    "linear regression": linear_regression,
-    "gradient boosting": gradient_boosting,
-    "average of both models": average_of_both,
-}
-# Chosen on 2025 by python3 -m src.forecast.evaluate, before looking at 2026.
-CHOSEN = "average of both models"
 SIMPLE_GUESS = "half of each"
+# Chosen on 2025 by python3 -m src.forecast.evaluate, before looking at its result for 2026.
+CHOSEN = "average of both, with weather"

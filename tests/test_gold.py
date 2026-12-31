@@ -52,16 +52,33 @@ def silver_rows(start, end, price=default_price):
     return rows
 
 
+FORECAST_SCHEMA = """city string, time_utc timestamp, temperature_c double,
+wind_speed_100m_kmh double, radiation_previous_hour_wm2 double"""
+
+
+def forecast_rows(first, last):
+    """Two cities. Every hour gets its own numbers, so a wrong shift is visible."""
+    start = datetime(first.year, first.month, first.day)
+    return [
+        (city, start + timedelta(hours=i), i + extra, 2.0 * i + extra, 3.0 * i + extra)
+        for i in range(((last - first).days + 1) * 24)
+        for city, extra in (("North", 0.0), ("South", 10.0))
+    ]
+
+
 class GoldTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(spark.catalog.clearCache)
 
-    def build(self, rows):
+    def build(self, rows, forecasts=None):
         spark.catalog.clearCache()
-        return build.build(spark, spark.createDataFrame(rows, SILVER_SCHEMA))
+        if forecasts is None:
+            forecasts = forecast_rows(rows[0][8] - timedelta(2), rows[-1][8] + timedelta(1))
+        return build.build(
+            spark, spark.createDataFrame(rows, SILVER_SCHEMA), spark.createDataFrame(forecasts, FORECAST_SCHEMA))
 
-    def feature_rows(self, rows, day):
-        table = self.build(rows)["forecast_features"]
+    def feature_rows(self, rows, day, forecasts=None):
+        table = self.build(rows, forecasts)["forecast_features"]
         return table.where(table.german_date == day).orderBy("hour_utc").collect()
 
 
@@ -166,6 +183,29 @@ class ForecastFeatures(GoldTest):
         autumn = self.feature_rows(rows, date(2026, 10, 26))
         self.assertEqual((len(autumn), autumn[2].same_hour_yesterday), (24, 20.0))
 
+    def test_weather_forecasts(self):
+        rows = silver_rows(date(2026, 6, 1), date(2026, 6, 9))
+        forecasts = forecast_rows(date(2026, 6, 7), date(2026, 6, 10))
+        table = {r.hour_utc: r for r in self.build(rows, forecasts)["forecast_features"].collect()}
+        weather = lambda hour: tuple(table[hour])[-7:-1]
+        # 12:00 UTC on the third day is hour 60 of the forecast, and the cities average +5.
+        # Radiation comes from the next timestamp.
+        self.assertEqual(weather(datetime(2026, 6, 9, 12)), (65.0, 125.0, 188.0, 41.0, 77.0, 116.0))
+        # The day to predict has them too, up to its last hour.
+        last = max(table)
+        self.assertEqual((last, table[last].price_eur_mwh), (datetime(2026, 6, 10, 21), None))
+        self.assertNotIn(None, weather(last))
+        # Before the archive starts they are empty, and that is allowed.
+        early = self.build(rows, forecast_rows(date(2026, 6, 9), date(2026, 6, 10)))["forecast_features"]
+        self.assertEqual(early.where("german_date = '2026-06-08' AND forecast_temperature_c IS NOT NULL").count(), 0)
+
+    def test_missing_forecasts_stop_the_build(self):
+        rows = silver_rows(date(2026, 6, 1), date(2026, 6, 9))
+        # 24 hours, and one more for radiation, which comes from the next timestamp.
+        with self.assertRaisesRegex(build.GoldError, "(?s)24 empty .*forecast_temperature_c\n.*25 empty .*_wm2\n"):
+            self.build(rows, [r for r in forecast_rows(date(2026, 6, 1), date(2026, 6, 10))
+                              if r[1] < datetime(2026, 6, 9, 22)])
+
     def test_nothing_from_the_predicted_day_or_later_leaks_in(self):
         day = date(2026, 6, 9)
         start, end = date(2026, 6, 1), date(2026, 6, 11)
@@ -214,6 +254,8 @@ class Publishing(GoldTest):
     def save_silver(self, rows):
         table = spark.createDataFrame(rows, SILVER_SCHEMA)
         session.save(table, self.root / "silver" / "price_weather_hourly", ["hour_utc"])
+        forecasts = spark.createDataFrame(forecast_rows(date(2026, 5, 30), date(2026, 6, 10)), FORECAST_SCHEMA)
+        session.save(forecasts, self.root / "silver" / "weather_forecast_hourly", ["time_utc"])
 
     def test_the_whole_command(self):
         code, errors = self.run_command()

@@ -1,4 +1,4 @@
-"""Download raw prices and weather, one file per source and year.
+"""Download raw prices, weather and weather forecasts, one file per source and year.
 
 python -m src.bronze.load --source all --from-year 2019
 """
@@ -33,9 +33,9 @@ def is_finished(manifest: dict, url: str, year: int) -> bool:
 def load_year(source: Source, year: int, root: Path, downloader: Downloader) -> str:
     # Germany is ahead of UTC, so today in UTC has always started in Germany too.
     newest = utc_now().date() - timedelta(days=source.days_behind)
-    start, end = date(year, 1, 1), min(date(year, 12, 31), newest)
+    start, end = max(date(year, 1, 1), source.first_day), min(date(year, 12, 31), newest)
     if end < start:
-        return "nothing to load yet"
+        return "nothing to load"
 
     url = source.url(start, end)
     folder = storage.year_folder(root, source.name, year)
@@ -83,15 +83,16 @@ def run(sources: list[str], years: range, root: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    this_year = utc_now().year
-    parser = argparse.ArgumentParser(description="Download raw prices and weather to Bronze.")
+    # On 31 December, tomorrow's weather forecast already belongs to the next year.
+    last_year = (utc_now().date() + timedelta(days=1)).year
+    parser = argparse.ArgumentParser(description="Download raw data to Bronze.")
     parser.add_argument("--source", choices=[*SOURCES, "all"], default="all")
     parser.add_argument("--from-year", type=int, default=FIRST_YEAR)
-    parser.add_argument("--to-year", type=int, default=this_year)
+    parser.add_argument("--to-year", type=int, default=last_year)
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_ROOT)
     args = parser.parse_args(argv)
-    if not FIRST_YEAR <= args.from_year <= args.to_year <= this_year:
-        parser.error(f"years must run from {FIRST_YEAR} to {this_year}, first to last")
+    if not FIRST_YEAR <= args.from_year <= args.to_year <= last_year:
+        parser.error(f"years must run from {FIRST_YEAR} to {last_year}, first to last")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", stream=sys.stdout)
     sources = list(SOURCES) if args.source == "all" else [args.source]

@@ -1,4 +1,4 @@
-"""The two sources: how to ask for one year, and how to tell the answer is complete.
+"""The three sources: how to ask for one year, and how to tell the answer is complete.
 
 The checks only accept or reject a response. They never change it: cleaning is Silver's job.
 """
@@ -6,6 +6,7 @@ The checks only accept or reject a response. They never change it: cleaning is S
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import partial
 from typing import Callable
 from urllib.parse import urlencode
 
@@ -20,6 +21,10 @@ CITIES = {
     "Munich": (48.14, 11.58),
 }
 WEATHER_VARIABLES = ("temperature_2m", "wind_speed_100m", "shortwave_radiation")
+# "previous_day2" is what was forecast 48 hours before each hour. Prices for a day are set at
+# noon the day before, so this was always known in time. "previous_day1" (24 hours) was not.
+FORECAST_SUFFIX = "_previous_day2"
+FORECAST_VARIABLES = tuple(name + FORECAST_SUFFIX for name in WEATHER_VARIABLES)
 
 HOUR = timedelta(hours=1)
 QUARTER = timedelta(minutes=15)
@@ -34,19 +39,19 @@ def price_url(start: date, end: date) -> str:
     return f"https://api.energy-charts.info/v2/price?{query}"
 
 
-def weather_url(start: date, end: date) -> str:
+def open_meteo_url(address: str, variables: tuple[str, ...], start: date, end: date) -> str:
     query = urlencode(
         {
             "latitude": ",".join(str(lat) for lat, _ in CITIES.values()),
             "longitude": ",".join(str(lon) for _, lon in CITIES.values()),
             "start_date": start,
             "end_date": end,
-            "hourly": ",".join(WEATHER_VARIABLES),
+            "hourly": ",".join(variables),
             "timezone": "UTC",
         },
         safe=",",
     )
-    return f"https://archive-api.open-meteo.com/v1/archive?{query}"
+    return f"https://{address}?{query}"
 
 
 def check_prices(body: bytes, start: date, end: date) -> dict:
@@ -87,7 +92,7 @@ def check_prices(body: bytes, start: date, end: date) -> dict:
     return {"rows": len(rows), "first": rows[0]["timestamp"], "last": rows[-1]["timestamp"]}
 
 
-def check_weather(body: bytes, start: date, end: date) -> dict:
+def check_weather(variables: tuple[str, ...], body: bytes, start: date, end: date) -> dict:
     """Every city must have every UTC hour from start to end, for every variable."""
     payload = json.loads(body)
     if not isinstance(payload, list) or len(payload) != len(CITIES):
@@ -105,7 +110,7 @@ def check_weather(body: bytes, start: date, end: date) -> dict:
             raise IncompleteResponse(f"{name}: times are not in UTC")
         if city["hourly"]["time"] != expected:
             raise IncompleteResponse(f"{name}: hours are missing, repeated or out of range")
-        for variable in WEATHER_VARIABLES:
+        for variable in variables:
             values = city["hourly"][variable]
             if len(values) != hours or None in values:
                 raise IncompleteResponse(f"{name}: {variable} has missing values")
@@ -122,7 +127,8 @@ class Source:
     name: str
     url: Callable[[date, date], str]
     check: Callable[[bytes, date, date], dict]
-    days_behind: int  # how old the newest complete day is
+    first_day: date
+    days_behind: int  # how old the newest complete day is; -1 is tomorrow
     seconds_between_requests: float
     licence: str
     details: dict
@@ -133,6 +139,7 @@ SOURCES = {
         name="prices",
         url=price_url,
         check=check_prices,
+        first_day=date(FIRST_YEAR, 1, 1),
         days_behind=0,  # today's prices were already set yesterday, around noon
         seconds_between_requests=31,  # limit: about 2 requests a minute
         licence="CC BY 4.0, Bundesnetzagentur | SMARD.de, via energy-charts.info",
@@ -140,10 +147,21 @@ SOURCES = {
     ),
     "weather": Source(
         name="weather",
-        url=weather_url,
-        check=check_weather,
+        url=partial(open_meteo_url, "archive-api.open-meteo.com/v1/archive", WEATHER_VARIABLES),
+        check=partial(check_weather, WEATHER_VARIABLES),
+        first_day=date(FIRST_YEAR, 1, 1),
         days_behind=1,  # today's weather is still happening
         # One year for five cities counts as about 130 calls; the limit is 600 a minute.
+        seconds_between_requests=20,
+        licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",
+        details={"cities_in_response_order": list(CITIES)},
+    ),
+    "weather_forecast": Source(
+        name="weather_forecast",
+        url=partial(open_meteo_url, "previous-runs-api.open-meteo.com/v1/forecast", FORECAST_VARIABLES),
+        check=partial(check_weather, FORECAST_VARIABLES),
+        first_day=date(2024, 2, 18),  # the first complete day in the archive
+        days_behind=-1,  # tomorrow is what we want to predict
         seconds_between_requests=20,
         licence="CC BY 4.0, Weather data by Open-Meteo.com (free API: non-commercial use only)",
         details={"cities_in_response_order": list(CITIES)},

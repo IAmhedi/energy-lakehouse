@@ -6,12 +6,6 @@ from pyspark.sql import functions as F
 GERMAN_TIME = "Europe/Berlin"
 
 PRICE_SCHEMA = "data array<struct<timestamp string, values struct<day_ahead_price double>>>"
-WEATHER_SCHEMA = """array<struct<hourly struct<
-    time array<string>,
-    temperature_2m array<double>,
-    wind_speed_100m array<double>,
-    shortwave_radiation array<double>
->>>"""
 
 
 def add_german_time(table: DataFrame, utc_column: str) -> DataFrame:
@@ -32,43 +26,33 @@ def price_intervals(raw: DataFrame) -> DataFrame:
     return add_german_time(prices, "start_utc")
 
 
-def weather_hourly(raw: DataFrame, cities: DataFrame) -> DataFrame:
-    """One row per city and hour.
+def weather_hourly(raw: DataFrame, cities: DataFrame, suffix: str = "") -> DataFrame:
+    """One row per city and hour. suffix is how the response's column names end.
 
     raw:    year, value (the whole response as text)
     cities: year, position, city (the response has no names; the Bronze manifest has the order)
     """
-    by_city = raw.select("year", F.posexplode(F.from_json("value", WEATHER_SCHEMA)).alias("position", "answer"))
+    names = [name + suffix for name in ("temperature_2m", "wind_speed_100m", "shortwave_radiation")]
+    columns = ", ".join(f"{name} array<double>" for name in names)
+    schema = f"array<struct<hourly struct<time array<string>, {columns}>>>"
+    by_city = raw.select("year", F.posexplode(F.from_json("value", schema)).alias("position", "answer"))
     hourly = by_city.select(
         "year",
         "position",
-        F.explode(
-            F.arrays_zip(
-                "answer.hourly.time",
-                "answer.hourly.temperature_2m",
-                "answer.hourly.wind_speed_100m",
-                "answer.hourly.shortwave_radiation",
-            )
-        ).alias("hour"),
+        F.explode(F.arrays_zip(*(f"answer.hourly.{name}" for name in ("time", *names)))).alias("hour"),
     )
     return hourly.join(F.broadcast(cities), ["year", "position"], "left").select(
         "city",
         F.to_timestamp("hour.time", "yyyy-MM-dd'T'HH:mm").alias("time_utc"),
-        F.col("hour.temperature_2m").alias("temperature_c"),
-        F.col("hour.wind_speed_100m").alias("wind_speed_100m_kmh"),
-        F.col("hour.shortwave_radiation").alias("radiation_previous_hour_wm2"),
+        F.col(f"hour.{names[0]}").alias("temperature_c"),
+        F.col(f"hour.{names[1]}").alias("wind_speed_100m_kmh"),
+        F.col(f"hour.{names[2]}").alias("radiation_previous_hour_wm2"),
     )
 
 
-def price_weather_hourly(prices: DataFrame, weather: DataFrame) -> DataFrame:
-    """One row per hour that has a price, with the average weather of all cities."""
+def average_weather(weather: DataFrame) -> DataFrame:
+    """One row per hour, averaging the cities. Works for real and for forecast weather."""
     # Rounding hides the tiny differences that come from adding decimals in another order.
-    hourly_prices = prices.groupBy(F.date_trunc("hour", "start_utc").alias("hour_utc")).agg(
-        F.round(F.avg("price_eur_mwh"), 4).alias("price_eur_mwh"),
-        F.min("price_eur_mwh").alias("lowest_price_eur_mwh"),
-        F.max("price_eur_mwh").alias("highest_price_eur_mwh"),
-        F.count("*").cast("int").alias("prices_in_hour"),
-    )
     at_hour_start = weather.groupBy(F.col("time_utc").alias("hour_utc")).agg(
         F.round(F.avg("temperature_c"), 3).alias("temperature_c"),
         F.round(F.avg("wind_speed_100m_kmh"), 3).alias("wind_speed_100m_kmh"),
@@ -77,5 +61,15 @@ def price_weather_hourly(prices: DataFrame, weather: DataFrame) -> DataFrame:
     during_hour = weather.groupBy((F.col("time_utc") - F.expr("INTERVAL 1 HOUR")).alias("hour_utc")).agg(
         F.round(F.avg("radiation_previous_hour_wm2"), 3).alias("radiation_wm2")
     )
-    joined = hourly_prices.join(at_hour_start, "hour_utc", "left").join(during_hour, "hour_utc", "left")
-    return add_german_time(joined, "hour_utc")
+    return at_hour_start.join(during_hour, "hour_utc", "full")
+
+
+def price_weather_hourly(prices: DataFrame, weather: DataFrame) -> DataFrame:
+    """One row per hour that has a price, with the average weather of all cities."""
+    hourly_prices = prices.groupBy(F.date_trunc("hour", "start_utc").alias("hour_utc")).agg(
+        F.round(F.avg("price_eur_mwh"), 4).alias("price_eur_mwh"),
+        F.min("price_eur_mwh").alias("lowest_price_eur_mwh"),
+        F.max("price_eur_mwh").alias("highest_price_eur_mwh"),
+        F.count("*").cast("int").alias("prices_in_hour"),
+    )
+    return add_german_time(hourly_prices.join(average_weather(weather), "hour_utc", "left"), "hour_utc")

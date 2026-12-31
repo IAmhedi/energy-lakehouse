@@ -10,11 +10,11 @@
 - **Winter is different.** In January, November and December 2026, power was still cheapest at night.
 - **Weekends are cheaper:** by 27% on average in 2026.
 - **Prices fell below zero in 474 hours of 2026.**
-- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €25.8/MWh, 24% lower than the best simple guess.
+- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €22.3/MWh, 34% lower than the best simple guess.
 
 2026 covers 1 January to 27 December.
 
-> 🚧 Work in progress. The data pipeline, the dashboard and a first forecast are ready. Weather forecasts as an extra input, a Streamlit page and daily runs come next.
+> 🚧 Work in progress. The data pipeline, the dashboard and the forecast are ready. A Streamlit page and daily runs come next.
 
 ## Plan
 
@@ -24,7 +24,7 @@
 | Silver | Cleans, tests and joins the data | Ready |
 | Gold | Serves ready-to-use tables for BI and AI | Ready |
 | Dashboard | Shows when electricity is cheap and expensive | Ready |
-| Forecast | Predicts the next day's prices | First version ready |
+| Forecast | Predicts the next day's prices | Ready |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -33,7 +33,7 @@
 
 You need Python 3.12 and nothing else: no packages, API keys or Docker. Run these from the project folder.
 
-Download prices from 2019 to today and weather to yesterday (about five minutes, because requests are spaced out to respect the APIs' limits):
+Download prices from 2019 to today, weather to yesterday and weather forecasts to tomorrow (about five minutes, because requests are spaced out to respect the APIs' limits):
 
 ```powershell
 python -m src.bronze.load
@@ -57,7 +57,7 @@ Run the Bronze tests, which don't use the network either:
 python -m unittest
 ```
 
-**Prices run one day ahead of the weather,** because today's prices were already set yesterday.
+**Each source ends on a different day.** Today's prices were already set yesterday, today's weather is not over yet, and tomorrow's weather is only a forecast.
 
 Both commands exit with `0` if all is well and `1` if anything failed. Wrong options to a command exit with `2`.
 
@@ -67,6 +67,7 @@ Both commands exit with `0` if all is well and `1` if anything failed. Wrong opt
 |---|---|---|
 | `prices` | German day-ahead prices (zone DE-LU), EUR/MWh | Every German local day |
 | `weather` | Temperature (°C), wind speed at 100 m (km/h) and solar radiation (W/m²) for Hamburg, Berlin, Cologne, Frankfurt and Munich | Every UTC hour |
+| `weather_forecast` | The same weather values for the same cities, as forecast 48 hours ahead. From 18 February 2024, when the archive becomes complete | Every UTC hour |
 
 ```text
 data/bronze/prices/year=2019/response.json.gz   the exact API response, compressed
@@ -91,7 +92,7 @@ Copy-Item .env.example .env
 
 The first command also builds the image, which downloads Spark (about 800 MB) and Delta Lake once.
 
-Rebuild all three tables from Bronze:
+Rebuild all four tables from Bronze:
 
 ```powershell
 docker compose run --rm spark
@@ -107,6 +108,7 @@ Each table is a Delta Lake table in `data/silver/`. All times are in UTC, and th
 |---|---|
 | `price_intervals` | One original price, lasting 60 or 15 minutes |
 | `weather_hourly` | One city, one hour |
+| `weather_forecast_hourly` | One city, one hour, as forecast 48 hours ahead |
 | `price_weather_hourly` | One hour, with its price and the average weather of the five cities |
 
 - **Hourly price:** the average of the hour's prices. The lowest and highest are kept too, because 15-minute prices can differ a lot within an hour.
@@ -149,7 +151,7 @@ docker compose stop
 | `calendar` | One German day: month, weekday, weekend and national holiday | Dashboard and forecast |
 | `forecast_features` | One hour to predict, with only facts known the day before. Includes the next day, whose price is still empty | Forecast |
 
-**The forecast table does not cheat.** Next-day prices are set around noon the day before. So the inputs are only the calendar, yesterday's prices (already published by then) and older prices from the last seven days. The actual weather of the predicted day is left out. A test changes everything from the predicted day onwards and proves that the inputs stay the same.
+**The forecast table does not cheat.** Next-day prices are set around noon the day before. So the inputs are only the calendar, yesterday's prices (already published by then), older prices from the last seven days, and weather forecasts made 48 hours ahead. The actual weather is left out. A test changes everything from the predicted day onwards and proves that the inputs stay the same.
 
 **Delta Lake is the main copy, PostgreSQL is a copy for Power BI.** All three tables are replaced together in one transaction and compared with Delta Lake before it completes. If anything fails, PostgreSQL keeps its old tables.
 
@@ -163,7 +165,7 @@ Predict the day after the newest prices. To predict tomorrow, run Bronze, Silver
 docker compose run --rm forecast
 ```
 
-Repeat the test on past years (about half a minute):
+Repeat the test on past years (about a minute):
 
 ```powershell
 docker compose run --rm forecast python3 -m src.forecast.evaluate
@@ -185,21 +187,25 @@ They are stored like Gold: Delta Lake is the main copy, PostgreSQL the second.
 
 ## How good is the forecast?
 
-The model was chosen on 2025, then tested once on 2026 (1 January to 27 December). It learns again each month, only from the two years before.
+The model was chosen on 2025, then tested on 2026 (1 January to 27 December). It learns again each month, only from the two years before. The version without weather came first and was tested on 2026 too; the decision to add weather was still made on 2025, where it cut the error from 17.7 to 14.9.
 
 | 2026 | Average error, €/MWh | Real price in the 4 hours it picked as cheapest, €/MWh |
 |---|---|---|
 | Same hour yesterday | 35.7 | 72.0 |
 | Average of the last 7 days | 38.6 | 68.0 |
 | Half of each | 33.9 | 69.0 |
-| Linear regression | 26.2 | 69.0 |
-| Gradient boosting | 28.4 | 68.8 |
-| **Average of both models (used)** | **25.8** | **67.5** |
+| Both models, without weather | 25.8 | 67.5 |
+| Linear regression, with weather | 23.3 | 67.9 |
+| Gradient boosting, with weather | 23.9 | 67.1 |
+| **Both models, with weather (used)** | **22.3** | **66.6** |
 | *Knowing the real prices* | *0* | *64.1* |
 
-- **It predicts prices clearly better** than any simple guess, in every month of 2026.
-- **It finds cheap hours only slightly better.** The average of the last 7 days is almost as good: both get about 3 of the 4 cheapest hours right.
-- **It is weakest from September to December,** when errors were largest. From October to December it also guessed about €13/MWh too low on average. It knows nothing about the coming weather yet.
+- **Weather forecasts help:** they cut the error by 13%, and in every month of 2026.
+- **It predicts prices clearly better** than any simple guess, in every month.
+- **It finds cheap hours only a little better.** The average of the last 7 days is close: both get about 3 of the 4 cheapest hours right.
+- **It is weakest from September to December.** From October to December it guessed about €18/MWh too low on average, and weather did not fix that.
+
+**Why forecasts from 48 hours ahead?** The archive offers fixed distances. 24 hours ahead would include forecasts made after the noon auction, which is cheating. 48 hours is always early enough, so real use could do slightly better with fresher forecasts.
 
 **Why two models?** Linear regression is easy to explain; gradient boosting finds patterns that are not straight lines. They make different mistakes, so their average beats both.
 
@@ -239,14 +245,14 @@ Changing the password in `.env` later does not change it in a PostgreSQL that al
 - Prices come in 60-minute steps until 30 September 2025 and in 15-minute steps from 1 October 2025.
 - Price years follow German local time and weather years follow UTC, so the first price hour of 2019 has no matching weather.
 - Solar radiation is the average of the hour *before* its timestamp. Price timestamps mark the *start* of their period.
-- The weather is a record of what happened, not a forecast made the day before. A fair next-day price forecast must not use it as if it had been known in advance.
+- `weather` is a record of what happened. A fair price forecast must not use it as if it had been known in advance, so the model only uses `weather_forecast`.
 
 ## Sources and licences
 
 - **Prices:** [Bundesnetzagentur | SMARD.de](https://www.smard.de/), through the [Energy-Charts API](https://api.energy-charts.info/) by Fraunhofer ISE. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- **Weather:** [Weather data by Open-Meteo.com](https://open-meteo.com/). Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The free API is for **non-commercial use only**; commercial use needs a paid plan.
+- **Weather and weather forecasts:** [Weather data by Open-Meteo.com](https://open-meteo.com/). Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The free API is for **non-commercial use only**; commercial use needs a paid plan.
 
-Bronze stores both unchanged. Silver converts, averages and joins them. Gold ranks and compares the prices.
+Bronze stores them unchanged. Silver converts, averages and joins them. Gold ranks and compares the prices.
 
 ## Planned stack
 
