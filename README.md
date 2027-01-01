@@ -14,7 +14,7 @@
 
 2026 covers 1 January to 27 December.
 
-> 🚧 Work in progress. Everything in the plan below runs. A note on what it would cost in the cloud comes next.
+> 🚧 Work in progress. Everything in the plan below runs. Before it goes public, it still needs a code licence.
 
 ## Plan
 
@@ -27,6 +27,7 @@
 | Forecast | Predicts the next day's prices | Ready |
 | Web page | Shows the forecast and how far it can be trusted | Ready |
 | Daily run | Does all of it every morning, with Airflow | Ready |
+| [Cloud cost](docs/cloud-cost.md) | Estimates what it would cost on Azure, and how to keep that low | Ready |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -260,6 +261,10 @@ docker compose run --rm --no-deps airflow python -m unittest tests.test_daily
 **Why Airflow and not a simple timer?** A timer only starts things. Airflow knows the order, repeats only the step that failed, and keeps a history of every run.
 
 **What would change for production?** This is Airflow's simple mode for one computer, which its makers do not recommend for production. Also, to start the other containers it controls Docker, which is almost as powerful as controlling the computer. That is acceptable here because only this computer can reach it. A client would get a managed Airflow or Kubernetes, with limited rights and alerts when a run fails.
+
+## What would it cost in the cloud?
+
+About €25 a month on Azure if it is built to match its size, and about €1,230 on a large managed platform. The work takes under three minutes a day, so nearly all the money goes to what stays on in between. [The cost note](docs/cloud-cost.md) has the details, the prices and the script that does the sums.
 
 ## Open the forecast page
 

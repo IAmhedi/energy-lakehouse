@@ -1,0 +1,73 @@
+{
+  "source": "https://prices.azure.com/api/retail/prices",
+  "region": "germanywestcentral",
+  "date": "2027-01-01",
+  "euros_per_dollar": 0.9384,
+  "dollars": {
+    "cpu": {
+      "price": 2.4e-05,
+      "per": "1 Second",
+      "meter": "Azure Container Apps, Standard, Standard vCPU Active Usage"
+    },
+    "memory": {
+      "price": 3e-06,
+      "per": "1 GiB Second",
+      "meter": "Azure Container Apps, Standard, Standard Memory Active Usage"
+    },
+    "database": {
+      "price": 0.0199,
+      "per": "1 Hour",
+      "meter": "Azure Database for PostgreSQL Flexible Server Burstable BS Series Compute, B1MS, B1MS"
+    },
+    "bigger database": {
+      "price": 0.0796,
+      "per": "1 Hour",
+      "meter": "Azure Database for PostgreSQL Flexible Server Burstable BS Series Compute, B2S, B2S"
+    },
+    "database disk": {
+      "price": 0.137,
+      "per": "1 GB/Month",
+      "meter": "Azure Database for PostgreSQL Flex Server Storage, Storage, Storage Data Stored"
+    },
+    "files": {
+      "price": 0.0196,
+      "per": "1 GB/Month",
+      "meter": "General Block Blob v2 Hierarchical Namespace, Hot LRS, Hot LRS Data Stored"
+    },
+    "file writes": {
+      "price": 0.0702,
+      "per": "10K",
+      "meter": "General Block Blob v2 Hierarchical Namespace, Hot LRS, Hot LRS Write Operations"
+    },
+    "file reads": {
+      "price": 0.0056,
+      "per": "10K",
+      "meter": "General Block Blob v2 Hierarchical Namespace, Hot LRS, Hot LRS Read Operations"
+    },
+    "images": {
+      "price": 0.1666,
+      "per": "1/Day",
+      "meter": "Container Registry, Basic, Basic Registry Unit"
+    },
+    "server": {
+      "price": 0.0864,
+      "per": "1 Hour",
+      "meter": "Virtual Machines Basv2 Series, B2as v2, B2as v2"
+    },
+    "server disk": {
+      "price": 4.8,
+      "per": "1/Month",
+      "meter": "Standard SSD Managed Disks, E6 LRS, E6 LRS Disk"
+    },
+    "address": {
+      "price": 0.005,
+      "per": "1 Hour",
+      "meter": "IP Addresses, Standard, Standard IPv4 Static Public IP"
+    },
+    "fabric": {
+      "price": 0.22,
+      "per": "1 Hour",
+      "meter": "Fabric Capacity, Apache Airflow job Capacity Usage, Apache Airflow job Capacity Usage CU"
+    }
+  }
+}
