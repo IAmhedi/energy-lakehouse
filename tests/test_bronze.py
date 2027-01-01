@@ -391,6 +391,29 @@ class Loading(unittest.TestCase):
         self.assertEqual((code, self.ranges(urls)), (0, ["2026-02-01 to 2026-02-28", "2026-03-01 to 2026-03-10"]))
         self.assertEqual(self.check_files(2026), 0)
 
+    def test_a_complete_file_is_enough_when_looking_for_corrections_fails(self):
+        december = self.root / "prices" / "year=2026" / "month=12"
+        prices = ("--source", "prices", "--from-year", "2026")
+        for self.now in (datetime(2026, 12, 20, 8, tzinfo=timezone.utc), datetime(2027, 1, 1, 8, tzinfo=timezone.utc)):
+            self.run_loader(*prices)
+        storage.remove(self.root / "prices" / "year=2027" / "month=01")
+        saved = storage.load(december)
+        self.api.fail_on = "start=2026-12"
+        # December stays as it was, and January still loads.
+        code, urls = self.run_loader(*prices)
+        self.assertEqual((code, self.ranges(urls)), (0, ["2026-12-01 to 2026-12-31", "2027-01-01 to 2027-01-01"]))
+        self.assertEqual(storage.load(december), saved)
+        self.assertEqual(self.check_files(2026), 0)
+        # It is not marked as checked, so the next run tries again.
+        self.assertIn("2026-12-01 to 2026-12-31", self.ranges(self.run_loader(*prices)[1]))
+        # A missing day is still a failure, and so is a damaged file.
+        self.now += timedelta(days=1)
+        self.api.fail_on = "start=2027-01"
+        self.assertEqual(self.run_loader(*prices)[0], 1)
+        (december / "response.json.gz").write_bytes(b"broken")
+        self.api.fail_on = "start=2026-12"
+        self.assertEqual(self.run_loader(*prices)[0], 1)
+
     def test_damaged_file_is_downloaded_again(self):
         one_year = ("--source", "prices", "--from-year", "2020", "--to-year", "2020")
         self.run_loader(*one_year)

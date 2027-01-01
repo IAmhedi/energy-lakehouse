@@ -89,7 +89,13 @@ def load_period(source: Source, period: Period, downloader: Downloader) -> str:
     if saved and is_finished(saved[1], url, period.closes):
         return "already finished, skipped"
 
-    body = downloader.get(url)
+    try:
+        body = downloader.get(url)
+    except DownloadError as error:
+        if saved and saved[1]["url"] == url:
+            # We already have every day asked for, and only looked for corrections.
+            return f"WARNING, kept the saved file, which is complete but not checked for corrections: {error}"
+        raise
     fetched_at = utc_now().isoformat(timespec="seconds")
     try:
         stats = source.check(body, period.start, period.end)

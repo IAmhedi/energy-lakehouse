@@ -14,7 +14,7 @@
 
 2026 covers 1 January to 27 December.
 
-> 🚧 Work in progress. The data pipeline, the dashboard, the forecast and its web page are ready. Automatic daily runs come next.
+> 🚧 Work in progress. Everything in the plan below runs. A note on what it would cost in the cloud comes next.
 
 ## Plan
 
@@ -26,6 +26,7 @@
 | Dashboard | Shows when electricity is cheap and expensive | Ready |
 | Forecast | Predicts the next day's prices | Ready |
 | Web page | Shows the forecast and how far it can be trusted | Ready |
+| Daily run | Does all of it every morning, with Airflow | Ready |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
@@ -81,6 +82,8 @@ data/bronze/prices/year=2027/month=01/response.json.gz   the current year's pric
 **Running it again is safe.** Finished files are skipped, and open ones are downloaded again. A year or month counts as finished once it was downloaded more than a week after its end, because recent values can still be revised. Damaged files are found by their checksum and downloaded again.
 
 **The current year's prices come by month.** The price API sometimes times out, above all on large requests. Small ones are easier to repeat, and one failed month does not lose the others.
+
+**Looking for corrections may fail.** If a saved file already has every day asked for, a failed new download is only a warning. The file is kept, and the next run tries again.
 
 **Incomplete responses are never saved.** Each one is checked for its date range, gaps, duplicates and empty values. If a check fails, the previous file stays as it was.
 
@@ -214,6 +217,49 @@ The model was chosen on 2025, then tested on 2026 (1 January to 27 December). It
 **Why two models?** Linear regression is easy to explain; gradient boosting finds patterns that are not straight lines. They make different mistakes, so their average beats both.
 
 **Why not Spark?** About 70,000 rows fit easily in one small Python program. It starts faster and needs less memory.
+
+## Run everything every day
+
+Airflow runs the steps above by itself, in this order:
+
+```text
+prices ────────────────────┐
+                           ├─→ Silver → Gold → forecast
+weather → weather forecast ┘
+```
+
+Build the images once, then start it. The Airflow image is large (about 3.4 GB):
+
+```powershell
+docker compose build
+```
+
+```powershell
+docker compose up -d airflow
+```
+
+It starts a first run straight away. Open http://localhost:8080 to follow it. The user is `admin`, and this shows the password Airflow made up:
+
+```powershell
+docker compose exec airflow cat simple_auth_manager_passwords.json.generated
+```
+
+- **Every day at 08:00 German time.** The auction closes at noon, which leaves time for problems. The computer must be awake and Docker Desktop running.
+- **Downloads are tried up to 7 times,** half an hour apart. If one still fails, nothing after it runs, and the tables stay as they were.
+- **Started late?** The missed morning runs as soon as Airflow is back. Once the auction has closed, the tables are still updated but the forecast is skipped, so the record never holds a late "prediction".
+- **Each step runs in its own image,** the same as by hand. Airflow only gives the orders. Do not start steps by hand during a run, because both would write the same files.
+
+Turn it off with `docker compose stop airflow`. Until then, it starts again together with Docker.
+
+Run its tests:
+
+```powershell
+docker compose run --rm --no-deps airflow python -m unittest tests.test_daily
+```
+
+**Why Airflow and not a simple timer?** A timer only starts things. Airflow knows the order, repeats only the step that failed, and keeps a history of every run.
+
+**What would change for production?** This is Airflow's simple mode for one computer, which its makers do not recommend for production. Also, to start the other containers it controls Docker, which is almost as powerful as controlling the computer. That is acceptable here because only this computer can reach it. A client would get a managed Airflow or Kubernetes, with limited rights and alerts when a run fails.
 
 ## Open the forecast page
 

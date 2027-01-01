@@ -111,10 +111,10 @@ class Predicting(unittest.TestCase):
     def save_features(self, rows):
         store.save(self.gold, "forecast_features", rows, "overwrite")
 
-    def run_command(self, command=predict):
+    def run_command(self, command=predict, *options):
         output, errors = io.StringIO(), io.StringIO()
         with redirect_stdout(output), redirect_stderr(errors):
-            code = command.main(["--gold-dir", str(self.gold), "--schema", self.schema])
+            code = command.main(["--gold-dir", str(self.gold), "--schema", self.schema, *options])
         return code, output.getvalue(), errors.getvalue()
 
     def test_auction_time_follows_german_clocks(self):
@@ -162,14 +162,34 @@ class Predicting(unittest.TestCase):
         self.assertIn("already has a forecast", output)
         self.assertEqual(self.query(select), first)
 
-        # The next day is added, and marked as made too late.
-        self.now = datetime(2026, 1, 15, 15, tzinfo=timezone.utc)
+        # A saved forecast is still shown when it is too late for a new one.
+        self.assertEqual(self.run_command(predict, "--only-before-auction")[0], 0)
+
+        # The daily run skips the next day once its auction has closed, from noon in Germany.
         self.save_features(feature_rows("2024-01-01", "2026-01-16"))
+        self.now = datetime(2026, 1, 15, 11, tzinfo=timezone.utc)
+        code, output, _ = self.run_command(predict, "--only-before-auction")
+        self.assertEqual(code, predict.AUCTION_IS_OVER)
+        self.assertIn("Too late", output)
+        # Airflow knows this exit code as "skipped".
+        plan = Path(__file__).resolve().parents[1] / "dags" / "daily.py"
+        self.assertIn(f"AUCTION_IS_OVER = {code} ", plan.read_text(encoding="utf-8"))
+        self.assertEqual(self.query(select), first)
+
+        # By hand, the next day is added, and marked as made too late.
+        self.now = datetime(2026, 1, 15, 15, tzinfo=timezone.utc)
         code, output, _ = self.run_command()
         self.assertIn("NOTE: made after the auction", output)
         both = self.query(select)
         self.assertEqual((len(both), both[:24]), (48, first))
         self.assertEqual({r[8] for r in both[24:]}, {False})
+
+        # One minute before noon is still in time.
+        self.now = datetime(2026, 1, 16, 10, 59, tzinfo=timezone.utc)
+        self.save_features(feature_rows("2024-01-01", "2026-01-17"))
+        self.assertEqual(self.run_command(predict, "--only-before-auction")[0], 0)
+        self.assertEqual(self.query(select.replace("*", "bool_and(made_before_auction)").split(" ORDER")[0]
+                                    + " WHERE german_date = '2026-01-17'"), [(True,)])
 
     @unittest.skipUnless(os.environ.get("PGHOST"), "PostgreSQL is not running")
     def test_the_evaluation_command(self):

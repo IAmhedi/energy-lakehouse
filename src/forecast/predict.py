@@ -16,6 +16,7 @@ from src.forecast.evaluate import cheapest_hours
 from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, TRAINING_YEARS, predict_all, training_rows
 
 GERMANY = ZoneInfo("Europe/Berlin")
+AUCTION_IS_OVER = 99  # exit code: nothing went wrong, but it is too late to predict
 
 
 def utc_now() -> datetime:
@@ -51,15 +52,21 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Predict the next day's prices.")
     parser.add_argument("--gold-dir", type=Path, default=store.GOLD)
     parser.add_argument("--schema", default="public", help="PostgreSQL schema to publish to")
+    parser.add_argument("--only-before-auction", action="store_true",
+                        help=f"once the auction has closed, save nothing and exit with {AUCTION_IS_OVER}")
     args = parser.parse_args(argv)
+    now = utc_now()
     try:
-        table = forecast(store.read_features(args.gold_dir), utc_now())
+        table = forecast(store.read_features(args.gold_dir), now)
         day = table["german_date"].iloc[0].date()
         saved = store.read(args.gold_dir, "price_forecast")
         if saved is not None and (saved["german_date"] == day).any():
             # Never rewrite a forecast: the saved ones are an honest record of what we said.
             print(f"{day} already has a forecast, which is kept")
             table = saved[saved["german_date"] == day].sort_values("hour_utc")
+        elif args.only_before_auction and now >= auction_closes(day):
+            print(f"Too late to predict {day}: its auction has closed. Nothing saved.")
+            return AUCTION_IS_OVER
         else:
             store.save(args.gold_dir, "price_forecast", table, "append")
         store.publish(args.gold_dir, ["price_forecast"], args.schema)

@@ -1,3 +1,5 @@
+name: energy-lakehouse  # Airflow finds the network by this name
+
 services:
   # Builds Silver.
   spark:
@@ -61,9 +63,33 @@ services:
       --browser.gatherUsageStats=false --client.toolbarMode=minimal
       --theme.base=light --theme.primaryColor=#6a4ce2 --theme.textColor=#191919
 
+  # Runs everything above once a day, see dags/daily.py. Only this computer can reach http://localhost:8080.
+  # "standalone" is Airflow's simple mode for one computer. It is not meant for production.
+  airflow:
+    image: apache/airflow:3.4.1
+    command: standalone
+    restart: unless-stopped  # starts again together with Docker
+    volumes:
+      - airflow:/opt/airflow
+      - ./dags:/opt/airflow/dags:ro
+      - ./tests:/opt/airflow/tests:ro
+      # Lets Airflow start the other containers. This is as powerful as full control of Docker.
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+      PROJECT_DIR: ${PWD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env and choose a password}
+
   # Serves Gold to Power BI. Only this computer can reach it.
   postgres:
     image: postgres:18.7-alpine
+    restart: unless-stopped  # the daily run needs it
     environment:
       POSTGRES_USER: energy
       POSTGRES_DB: energy
@@ -78,4 +104,5 @@ services:
       retries: 30
 
 volumes:
+  airflow:
   postgres:
