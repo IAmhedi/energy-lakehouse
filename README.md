@@ -14,23 +14,43 @@
 
 2026 covers 1 January to 27 December.
 
-> 🚧 Work in progress. Everything in the plan below runs. Before it goes public, it still needs a code licence.
+## What is in it
 
-## Plan
-
-| Layer | What it does | Status |
-|---|---|---|
-| Bronze | Stores raw electricity prices and weather, as received | Ready |
-| Silver | Cleans, tests and joins the data | Ready |
-| Gold | Serves ready-to-use tables for BI and AI | Ready |
-| Dashboard | Shows when electricity is cheap and expensive | Ready |
-| Forecast | Predicts the next day's prices | Ready |
-| Web page | Shows the forecast and how far it can be trusted | Ready |
-| Daily run | Does all of it every morning, with Airflow | Ready |
-| [Cloud cost](docs/cloud-cost.md) | Estimates what it would cost on Azure, and how to keep that low | Ready |
+| Part | What it does |
+|---|---|
+| Bronze | Stores raw electricity prices and weather, as received |
+| Silver | Cleans, tests and joins the data |
+| Gold | Serves ready-to-use tables for BI and AI |
+| Dashboard | Shows when electricity is cheap and expensive |
+| Forecast | Predicts the next day's prices |
+| Web page | Shows the forecast and how far it can be trusted |
+| Daily run | Does all of it every morning, with Airflow |
+| [Cloud cost](docs/cloud-cost.md) | Estimates what it would cost on Azure, and how to keep that low |
 
 - **BI stream:** a dashboard of the cheapest and most expensive hours
 - **AI stream:** a next-day price forecast
+
+## Quick start
+
+You need Git, Python 3.12 and Docker Desktop, running. The Docker images take several gigabytes, and the first download of the data up to about fifteen minutes.
+
+```powershell
+git clone https://github.com/IAmhedi/energy-lakehouse.git
+cd energy-lakehouse
+Copy-Item .env.example .env
+```
+
+Open `.env` and choose a password for the local database. Then run these one after another:
+
+```powershell
+python -m src.bronze.load
+docker compose run --rm spark
+docker compose run --rm gold
+docker compose run --rm forecast python3 -m src.forecast.evaluate
+docker compose up -d app
+```
+
+Open http://localhost:8501 to see how well the forecast did. To get a new forecast every morning, [let Airflow run everything](#run-everything-every-day). The sections below explain each step.
 
 ## Run Bronze
 
@@ -321,11 +341,17 @@ Changing the password in `.env` later does not change it in a PostgreSQL that al
 
 ## Sources and licences
 
+The code is under the [MIT licence](LICENSE). The data is not: it keeps the licences of its sources.
+
 - **Prices:** [Bundesnetzagentur | SMARD.de](https://www.smard.de/), through the [Energy-Charts API](https://api.energy-charts.info/) by Fraunhofer ISE. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 - **Weather and weather forecasts:** [Weather data by Open-Meteo.com](https://open-meteo.com/). Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The free API is for **non-commercial use only**; commercial use needs a paid plan.
 
+The Federal Network Agency is reviewing how wholesale prices will be licensed in future. On 1 January 2027, [its terms](https://www.smard.de/home/datennutzung) still offered them under CC BY 4.0. Check both sources' current terms before you reuse the data.
+
+The Power BI file contains a copy of the hourly prices and weather, under the same licences.
+
 Bronze stores them unchanged. Silver converts, averages and joins them. Gold ranks and compares the prices.
 
-## Planned stack
+## Built with
 
 Python, SQL, Spark, scikit-learn, Airflow, PostgreSQL, Docker, Power BI and Streamlit
