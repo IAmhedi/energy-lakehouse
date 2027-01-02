@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.forecast import store
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, predict_all, price_range, training_rows
+from src.forecast import chronos_model, store
+from src.forecast.models import ANSWER, CHOSEN, GUESSES, RANGE_DAYS, SIMPLE_GUESS, predict_all, price_range, training_rows
 
 CHOICE_YEAR, TEST_YEAR = 2025, 2026
 HOURS = 4
@@ -20,7 +20,9 @@ RANGE = ["low_eur_mwh", "high_eur_mwh"]
 def backtest(rows: pd.DataFrame, year: int) -> pd.DataFrame:
     """Predict a past year month by month, with ranges. Each month, we learn again from earlier days only."""
     parts = []
-    known = rows[rows[ANSWER].notna()]
+    known = rows[rows[ANSWER].notna() & (rows["german_date"].dt.year <= year)]
+    # Chronos never learns from our data, so it predicts each day once, from the prices before that day.
+    known = chronos_model.add_chronos(known, pd.Timestamp(year, 1, 1) - pd.Timedelta(days=RANGE_DAYS))
     for month, new in known[known["german_date"].dt.year == year].groupby(known["german_date"].dt.month):
         past = training_rows(known, pd.Timestamp(year, month, 1))
         questions = new.drop(columns=ANSWER)  # a model cannot use an answer it never sees

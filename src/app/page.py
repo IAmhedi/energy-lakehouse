@@ -13,10 +13,11 @@ from src.app import data
 
 # The same meaning as in the Power BI dashboard: blue is cheap. Purple is our forecast.
 CHEAP, OTHER, FORECAST, INK, MUTED = "#257DE0", "#C2C2C2", "#6A4CE2", "#191919", "#666666"
-MODEL = "average of both, with weather"
+MODEL = "average of all three, with weather"
 SHOWN = {
     MODEL: "Our model",
-    "average of both, without weather": "Our model without weather",
+    "average of both, with weather": "Our model without Chronos",
+    "average of both, without weather": "Our model without Chronos or weather",
     "half of each": "Half yesterday, half 7-day average",
     "same hour yesterday": "Same hour yesterday",
     "average of the last 7 days": "Average of the last 7 days",
@@ -134,7 +135,7 @@ def show_past_day(test: pd.DataFrame, errors: pd.DataFrame) -> None:
 def show_scores(test: pd.DataFrame, errors: pd.DataFrame, scores: pd.DataFrame) -> None:
     first, last = errors.index.min(), errors.index.max()
     scores = scores[(scores.year == last.year) & scores.model.isin(SHOWN)].set_index("model")
-    ours, guesses = scores.average_error[MODEL], scores.average_error.drop([m for m in SHOWN if m.startswith("average of both")])
+    ours, guesses = scores.average_error[MODEL], scores.average_error.drop([m for m in SHOWN if m.endswith(" weather")])
     st.subheader(f"The honest score for {last.year}: {1 - ours / guesses.min():.0%} better than the best simple guess")
     st.write(
         f"Average error in €/MWh, so shorter is better. Tested on {len(errors)} days, "

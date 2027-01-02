@@ -4,7 +4,7 @@
 
 | Setup | Per month | Per year | Per month with 100 times more data |
 |---|---|---|---|
-| Lean | €25 | €300 | €92 |
+| Lean | €25 | €303 | €93 |
 | Same as today | €67 | €805 | €126 |
 | Big-company style | €1,230 | €14,762 | €1,273 |
 
@@ -17,13 +17,13 @@ This is an estimate. Nothing was created in Azure. It uses run times measured on
 | Data files | 60 MB, plus 31 MB in PostgreSQL |
 | Silver | 74 seconds |
 | Gold | 71 seconds |
-| Forecast | 3 seconds |
+| Forecast | 144 seconds |
 | Most memory used by one step | 1.8 GB |
 | Airflow | 1.4 GB, all day |
 
 The steps were measured in containers limited to 2 CPUs and 4 GB, a size Azure offers. A cloud CPU may be slower or faster.
 
-**The real work takes under three minutes a day.** So the question is not how fast the computers are, but what has to stay on for the rest of the day.
+**The real work takes under five minutes a day.** Half of that is Chronos, the largest forecast model. So the question is not how fast the computers are, but what has to stay on for the rest of the day.
 
 ## The three setups
 
@@ -33,14 +33,14 @@ Each step starts, runs and stops (Azure Container Apps jobs). The web page also 
 
 | Lean | € per month | Share |
 |---|---|---|
-| Database, always on | 17.75 | 71% |
+| Database, always on | 17.75 | 70% |
 | Storage for the Docker images | 4.76 | 19% |
-| Computing, only while something runs | 2.01 | 8% |
+| Computing, only while something runs | 2.25 | 9% |
 | Data files | 0.50 | 2% |
-| **Total** | **25.01** | |
+| **Total** | **25.26** | |
 
 - **The database is the largest cost,** because it is on all day to answer a few questions. If Power BI and the web page read the data files directly, it could go.
-- **Computing is 40% of what Azure gives away each month,** so on an otherwise unused subscription it would cost nothing. The table leaves that out, because a client may already use the free amount elsewhere.
+- **Computing is 44% of what Azure gives away each month,** so on an otherwise unused subscription it would cost nothing. The table leaves that out, because a client may already use the free amount elsewhere.
 - **What it gives up:** Airflow. Azure's timer can start and repeat a job, but it does not know that Gold must wait for Silver. One job running the steps in order would solve that.
 
 ### Same as today: the easiest move
@@ -82,7 +82,7 @@ That would be about 6 GB.
 |---|---|
 | Database, always on | 58.64 |
 | Storage for the Docker images | 4.76 |
-| Computing, only while something runs | 26.60 |
+| Computing, only while something runs | 26.84 |
 | Data files | 2.32 |
 
 - **The lean setup grows with the work.** The sums assume that every step takes 100 times longer, which is the worst case: much of today's time is Spark starting up.

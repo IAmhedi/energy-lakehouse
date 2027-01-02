@@ -20,7 +20,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("scikit-learn is not installed; run these tests in the forecast container")
 
-from src.forecast import evaluate, models, predict, store
+from src.forecast import chronos_model, evaluate, models, predict, store
 
 
 def feature_rows(start, end, next_day=True):
@@ -44,6 +44,12 @@ def feature_rows(start, end, next_day=True):
     return rows
 
 
+def fake_chronos(rows, first_day):
+    """A quick stand-in, because the real model takes about a second per day. It never sees the answers either."""
+    guess = rows.same_hour_yesterday * 0.5 + rows.german_hour - 30.0
+    return rows.assign(**{chronos_model.COLUMN: guess.where(rows.german_date >= first_day)})
+
+
 class Scores(unittest.TestCase):
     def test_known_answer(self):
         real = pd.DataFrame({
@@ -62,13 +68,61 @@ class Scores(unittest.TestCase):
         })
 
 
+class Chronos(unittest.TestCase):
+    """The only tests that run the real Chronos."""
+
+    def rows(self):
+        rows = feature_rows("2025-09-01", "2025-12-10", next_day=False)
+        return rows.assign(price_eur_mwh=100 + 50 * np.sin(rows.german_hour / 24 * 2 * np.pi))  # the same every day
+
+    def test_it_continues_a_pattern_and_never_sees_the_day_or_later(self):
+        rows, days = self.rows(), ["2025-12-08", "2025-12-09", "2025-12-10"]
+        before = chronos_model.add_chronos(rows, pd.Timestamp(days[0]))
+        found = before[before.german_date >= days[0]]
+        self.assertTrue(before[chronos_model.COLUMN][before.german_date < days[0]].isna().all())
+        self.assertLess((found[chronos_model.COLUMN] - found.price_eur_mwh).abs().mean(), 5)
+
+        changed = rows.copy()
+        changed.loc[changed.german_date >= days[1], "price_eur_mwh"] = 900.0
+        after = chronos_model.add_chronos(changed, pd.Timestamp(days[0]))
+        difference = (after[chronos_model.COLUMN] - before[chronos_model.COLUMN]).abs().groupby(rows.german_date).max()
+        self.assertLess(difference[days[0]], 0.01)
+        self.assertLess(difference[days[1]], 0.01)
+        self.assertGreater(difference[days[2]], 10)  # the check can fail: the day after does see the change
+
+    def test_what_it_may_see(self):
+        rows = self.rows()
+        day = pd.Timestamp("2025-12-09")
+        for hours in (23, 24, 25):  # 23 and 25 when the clocks change
+            with self.subTest(hours=hours):
+                one_day = rows[rows.german_date == day]
+                short = pd.concat([rows[rows.german_date < day], one_day[:hours], one_day[:max(0, hours - 24)], rows[rows.german_date > day]])
+                asked = chronos_model.question(short, day)
+                self.assertEqual(asked["target"].tolist(), rows[rows.german_date < day].price_eur_mwh[-2048:].astype("float32").tolist())
+                self.assertEqual(set(asked["future_covariates"]), set(chronos_model.KNOWN_AHEAD))
+                for name, values in asked["future_covariates"].items():
+                    self.assertEqual(len(values), 25)
+                    self.assertEqual(len(asked["past_covariates"][name]), len(asked["target"]))
+                wind = one_day.forecast_wind_speed_100m_kmh.astype("float32").tolist()
+                expected = {23: wind[:23] + [wind[22]] * 2, 24: wind + [wind[23]], 25: wind + [wind[0]]}[hours]
+                self.assertEqual(asked["future_covariates"]["forecast_wind_speed_100m_kmh"].tolist(), expected)
+
+
 class Models(unittest.TestCase):
+    def setUp(self):
+        patcher = mock.patch.object(chronos_model, "add_chronos", fake_chronos)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_models_learn_a_rule_the_guesses_cannot(self):
         rows = feature_rows("2024-01-01", "2026-02-28", next_day=False)
         predictions = evaluate.backtest(rows, 2026)
         self.assertEqual(set(predictions), {*models.GUESSES} | {
             f"{name}, {weather}" for weather in ("with weather", "without weather")
-            for name in ("linear regression", "gradient boosting", "average of both")} | {*evaluate.RANGE})
+            for name in ("linear regression", "gradient boosting", "average of both")}
+            | {"Chronos, with weather", "average of all three, with weather"} | {*evaluate.RANGE})
+        np.testing.assert_allclose(predictions["average of all three, with weather"], predictions[[
+            "linear regression, with weather", "gradient boosting, with weather", "Chronos, with weather"]].mean(axis=1))
         predictions = predictions.drop(columns=evaluate.RANGE)
         real = rows.loc[predictions.index]
         self.assertEqual(real.german_date.nunique(), 59)
@@ -131,9 +185,10 @@ class Predicting(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.gold = Path(temporary.name)
         self.now = datetime(2026, 1, 14, 9, tzinfo=timezone.utc)
-        patcher = mock.patch.object(predict, "utc_now", lambda: self.now)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.object(predict, "utc_now", lambda: self.now),
+                        mock.patch.object(chronos_model, "add_chronos", fake_chronos)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def save_features(self, rows):
         store.save(self.gold, "forecast_features", rows, "overwrite")
@@ -248,7 +303,7 @@ class Predicting(unittest.TestCase):
         code, output, errors = self.run_command(evaluate)
         self.assertEqual((code, errors), (0, ""))
         self.assertIn("2026, the final test", output)
-        self.assertEqual(self.query(f"SELECT count(*), min(days) FROM {schema}.forecast_scores"), [(18, 14)])
+        self.assertEqual(self.query(f"SELECT count(*), min(days) FROM {schema}.forecast_scores"), [(22, 14)])
         # The day without prices yet is not part of the test.
         self.assertEqual(self.query(f"SELECT count(*) FROM {schema}.forecast_test"), [(14 * 24,)])
 

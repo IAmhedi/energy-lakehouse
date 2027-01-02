@@ -44,8 +44,8 @@ METERS = {
 
 HOURS, DAYS = 730, 365 / 12  # in an average month
 
-# Measured on 1 January 2027 in containers limited to 2 CPUs and 4 GB: seconds per day.
-SILVER, GOLD, FORECAST = 74, 71, 3
+# Measured on 1 and 2 January 2027 in containers limited to 2 CPUs and 4 GB: seconds per day.
+SILVER, GOLD, FORECAST = 74, 71, 144
 # Assumed, on the high side.
 START = 30  # seconds to start each of those three steps
 DOWNLOADS = 300  # seconds, with a quarter of a CPU and half a GB

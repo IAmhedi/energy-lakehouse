@@ -11,9 +11,11 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from src.forecast import store
+from src.forecast import chronos_model, store
 from src.forecast.evaluate import cheapest_hours
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, TRAINING_YEARS, predict_all, price_range, training_rows
+from src.forecast.models import (
+    ANSWER, CHOSEN, GUESSES, RANGE_DAYS, SIMPLE_GUESS, TRAINING_YEARS, predict_all, price_range, training_rows,
+)
 
 GERMANY = ZoneInfo("Europe/Berlin")
 AUCTION_IS_OVER = 99  # exit code: nothing went wrong, but it is too late to predict
@@ -29,13 +31,16 @@ def auction_closes(day: date) -> datetime:
 
 
 def forecast(rows: pd.DataFrame, now: datetime) -> pd.DataFrame:
-    new = rows[rows[ANSWER].isna()].drop(columns=ANSWER)
+    new = rows[rows[ANSWER].isna()]
     if new["german_date"].nunique() != 1 or not 23 <= len(new) <= 25:
         raise store.ForecastError("Gold does not have exactly one day to predict; run Gold again")
     day = new["german_date"].iloc[0]
     past = training_rows(rows, day)
     if past["german_date"].nunique() < TRAINING_YEARS * 365:
         raise store.ForecastError(f"the model needs {TRAINING_YEARS} years of prices before {day.date()}")
+    # The range needs Chronos's predictions for the last days too.
+    rows = chronos_model.add_chronos(rows, day - pd.Timedelta(days=RANGE_DAYS))
+    past, new = training_rows(rows, day), rows.loc[new.index].drop(columns=ANSWER)
     predicted = predict_all(past, new, weather=True)[CHOSEN].round(2)
     table = new[["hour_utc", "german_date", "german_hour"]].assign(
         predicted_eur_mwh=predicted,

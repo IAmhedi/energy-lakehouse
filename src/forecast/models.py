@@ -1,4 +1,5 @@
 """Three simple guesses, and two models with and without weather forecasts. Each learns from past rows and predicts new ones.
+A third model, Chronos, comes ready trained: see chronos_model.py.
 
 Every function takes (past, new) and returns one price per row of new.
 """
@@ -9,6 +10,8 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import HuberRegressor
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from src.forecast import chronos_model
 
 ANSWER = "price_eur_mwh"
 PRICES = [
@@ -100,14 +103,21 @@ def gradient_boosting(past: pd.DataFrame, new: pd.DataFrame, weather: bool = Tru
 
 
 def predict_all(past: pd.DataFrame, new: pd.DataFrame, weather: bool) -> dict[str, pd.Series]:
-    """Both models and their average. They make different mistakes, and averaging cancels part of them."""
+    """Every model and their averages. They make different mistakes, and averaging cancels part of them.
+
+    With weather, new must already have the Chronos column.
+    """
     label = "with weather" if weather else "without weather"
     linear, boosting = linear_regression(past, new, weather), gradient_boosting(past, new, weather)
-    return {
+    found = {
         f"linear regression, {label}": linear,
         f"gradient boosting, {label}": boosting,
         f"average of both, {label}": (linear + boosting) / 2,
     }
+    if weather:
+        chronos = new[chronos_model.COLUMN]
+        found |= {f"Chronos, {label}": chronos, f"average of all three, {label}": (linear + boosting + chronos) / 3}
+    return found
 
 
 def price_range(past: pd.DataFrame, new: pd.DataFrame, predicted: pd.Series) -> pd.DataFrame:
@@ -137,4 +147,4 @@ GUESSES = {
 }
 SIMPLE_GUESS = "half of each"
 # Chosen on 2025 by python3 -m src.forecast.evaluate, before looking at its result for 2026.
-CHOSEN = "average of both, with weather"
+CHOSEN = "average of all three, with weather"

@@ -10,7 +10,7 @@
 - **Winter is different.** In January, November and December 2026, power was still cheapest at night.
 - **Weekends are cheaper:** by 27% on average in 2026.
 - **Prices fell below zero in 474 hours of 2026.**
-- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €20.8/MWh, 39% lower than the best simple guess.
+- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €18.9/MWh, 44% lower than the best simple guess.
 
 For the dashboard, 2026 covers 1 January to 27 December. The forecast was tested on the whole year.
 
@@ -195,7 +195,7 @@ Predict the day after the newest prices. To predict tomorrow, run Bronze, Silver
 docker compose run --rm forecast
 ```
 
-Repeat the test on past years (about a minute):
+Repeat the test on past years (about 20 minutes, because Chronos predicts two years day by day):
 
 ```powershell
 docker compose run --rm forecast python3 -m src.forecast.evaluate
@@ -219,6 +219,8 @@ They are stored like Gold: Delta Lake is the main copy, PostgreSQL the second.
 
 The model was chosen on 2025, then tested on 2026. It learns again each month, only from the two years before. The version without weather came first and was tested on 2026 too; the decision to add weather was still made on 2025, where it cut the error from 17.7 to 14.9. Wind from the windy places was added later in the same way: on 2025 it cut the error to 14.0, and on 2026 from 22.3 to 20.8.
 
+Chronos was added last, again because of 2025: the error fell from 14.0 to 13.0. It was the simplest idea that clearly helped; a mix of five models was only 0.1 better. Swapping in LightGBM or CatBoost, adding neighbouring countries' weather, or predicting demand, wind and solar power first did not clearly help. On 2026 it then cut the error from 20.8 to 18.9.
+
 | 2026 | Average error, €/MWh | Real price in the 4 hours it picked as cheapest, €/MWh |
 |---|---|---|
 | Same hour yesterday | 35.7 | 71.5 |
@@ -227,20 +229,24 @@ The model was chosen on 2025, then tested on 2026. It learns again each month, o
 | Both models, without weather | 25.8 | 67.0 |
 | Linear regression, with weather | 21.8 | 67.0 |
 | Gradient boosting, with weather | 22.6 | 66.3 |
-| **Both models, with weather (used)** | **20.8** | **65.9** |
+| Both models, with weather | 20.8 | 65.9 |
+| Chronos, with weather | 18.6 | 65.5 |
+| **All three, with weather (used)** | **18.9** | **65.5** |
 | *Knowing the real prices* | *0* | *63.6* |
 
-- **Weather forecasts help:** they cut the error by 19%, and in every month of 2026. Almost a third of that comes from the wind in the windy places: the five cities are where people live, not where the turbines are.
+- **Weather forecasts help:** they cut the error of our own two models by 19%, and in every month of 2026. Almost a third of that comes from the wind in the windy places: the five cities are where people live, not where the turbines are.
 - **It predicts prices clearly better** than any simple guess, in every month.
 - **It finds cheap hours only a little better.** The average of the last 7 days is close: both get about 3 of the 4 cheapest hours right.
-- **It is weakest from September to December.** From October to December it guessed about €15/MWh too low on average, and weather did not fix that.
-- **Its range is a little too narrow.** Each forecast has a low and a high price that should hold the real price in 80% of hours. In 2026 they held it in 73%, and in some months only in about 55%.
+- **It is weakest from September to December.** From October to December it guessed about €11/MWh too low on average.
+- **Its range is a little too narrow.** Each forecast has a low and a high price that should hold the real price in 80% of hours. In 2026 they held it in 73%, and in March and September only in 53%.
 
-**How is the range made?** We predict the last 60 days as if they were unknown, and look at how wrong that was around the same hour of the day. The range leaves out the lowest and the highest 10% of those errors. It was chosen on 2025 among five versions, where it held 78%. It is too narrow when prices suddenly become wilder than in the last 60 days. It was not adjusted after seeing 2026, because then the test would no longer be honest.
+**How is the range made?** We predict the last 60 days as if they were unknown, and look at how wrong that was around the same hour of the day. The range leaves out the lowest and the highest 10% of those errors. It was chosen on 2025 among five versions. There it holds 79%. It is too narrow when prices suddenly become wilder than in the last 60 days. It was not adjusted after seeing 2026, because then the test would no longer be honest.
 
 **Why forecasts from 48 hours ahead?** The archive offers fixed distances. 24 hours ahead would include forecasts made after the noon auction, which is cheating. 48 hours is always early enough, so real use could do slightly better with fresher forecasts.
 
-**Why two models?** Linear regression is easy to explain; gradient boosting finds patterns that are not straight lines. They make different mistakes, so their average beats both.
+**Why three models?** Linear regression is easy to explain; gradient boosting finds patterns that are not straight lines; [Chronos-2](https://huggingface.co/amazon/chronos-2) is a free model from Amazon that has already learned from many kinds of time series. They make different mistakes, so on 2025 their average beat each of them. On 2026 Chronos alone was slightly better. The average stays, because changing it after seeing 2026 would be choosing with the answers in hand.
+
+**Could Chronos have seen these prices before?** It is published ready trained, in October 2025, so some prices of 2025 could have been in its training. Those of 2026 could not, which makes 2026 the fairer test.
 
 **Why not Spark?** About 70,000 rows fit easily in one small Python program. It starts faster and needs less memory.
 
@@ -289,7 +295,7 @@ docker compose run --rm --no-deps airflow python -m unittest tests.test_daily
 
 ## What would it cost in the cloud?
 
-About €25 a month on Azure if it is built to match its size, and about €1,230 on a large managed platform. The work takes under three minutes a day, so nearly all the money goes to what stays on in between. [The cost note](docs/cloud-cost.md) has the details, the prices and the script that does the sums.
+About €25 a month on Azure if it is built to match its size, and about €1,230 on a large managed platform. The work takes under five minutes a day, so nearly all the money goes to what stays on in between. [The cost note](docs/cloud-cost.md) has the details, the prices and the script that does the sums.
 
 ## Open the forecast page
 
@@ -359,4 +365,4 @@ Bronze stores them unchanged. Silver converts, averages and joins them. Gold ran
 
 ## Built with
 
-Python, SQL, Spark, scikit-learn, Airflow, PostgreSQL, Docker, Power BI and Streamlit
+Python, SQL, Spark, scikit-learn, Chronos, Airflow, PostgreSQL, Docker, Power BI and Streamlit

@@ -33,8 +33,8 @@ class Estimate(unittest.TestCase):
         self.assertEqual(setups["Same as today"], {
             "Server, always on": 730, "Disk, 64 GB": 1, "Internet address": 730})
         self.assertEqual(setups["Big-company style"]["Microsoft Fabric F8, always on"], 8 * 730)
-        # By hand: 238 s with 2 CPUs and 4 GB, 300 s with 0.25 and 0.5, and 3,600 s with 0.5 and 1.
-        self.assertAlmostEqual(sum(estimate.computing()), (476 + 75 + 1800 + 952 + 150 + 3600) * 365 / 12)
+        # By hand: 379 s with 2 CPUs and 4 GB, 300 s with 0.25 and 0.5, and 3,600 s with 0.5 and 1.
+        self.assertAlmostEqual(sum(estimate.computing()), (758 + 75 + 1800 + 1516 + 150 + 3600) * 365 / 12)
 
     def test_prices_are_asked_in_dollars_and_must_be_unambiguous(self):
         def answer(*items):

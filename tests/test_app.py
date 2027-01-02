@@ -50,7 +50,7 @@ def past_days():
 
 def scores():
     names = {
-        "average of both, with weather": 20.0, "average of both, without weather": 25.0, "half of each": 40.0,
+        "average of all three, with weather": 20.0, "average of both, with weather": 22.0, "average of both, without weather": 25.0, "half of each": 40.0,
         "same hour yesterday": 45.0, "average of the last 7 days": 50.0, "gradient boosting, with weather": 1.0,
     }
     return pd.DataFrame([
