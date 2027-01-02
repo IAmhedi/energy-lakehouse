@@ -27,9 +27,11 @@ WEATHER = [
     "forecast_temperature_c",
     "forecast_wind_speed_100m_kmh",
     "forecast_radiation_wm2",
+    "forecast_wind_in_windy_places_kmh",
     "forecast_temperature_c_day_before",
     "forecast_wind_speed_100m_kmh_day_before",
     "forecast_radiation_wm2_day_before",
+    "forecast_wind_in_windy_places_kmh_day_before",
 ]
 # Older prices describe another market: less solar power, and the 2022 energy crisis.
 # On 2025, two years gave smaller errors than one year or the whole history.

@@ -66,16 +66,28 @@ def forecast_rows(first, last):
     ]
 
 
+WIND_SCHEMA = "city string, time_utc timestamp, wind_speed_100m_kmh double"
+
+
+def wind_rows(forecasts):
+    """Two windy places for the same hours, with other numbers than the cities."""
+    return [({"North": "Sea", "South": "Coast"}[r[0]], r[1], r[2] + 1000.0) for r in forecasts]
+
+
 class GoldTest(unittest.TestCase):
     def setUp(self):
         self.addCleanup(spark.catalog.clearCache)
 
-    def build(self, rows, forecasts=None):
+    def build(self, rows, forecasts=None, winds=None):
         spark.catalog.clearCache()
         if forecasts is None:
             forecasts = forecast_rows(rows[0][8] - timedelta(2), rows[-1][8] + timedelta(1))
         return build.build(
-            spark, spark.createDataFrame(rows, SILVER_SCHEMA), spark.createDataFrame(forecasts, FORECAST_SCHEMA))
+            spark,
+            spark.createDataFrame(rows, SILVER_SCHEMA),
+            spark.createDataFrame(forecasts, FORECAST_SCHEMA),
+            spark.createDataFrame(winds or wind_rows(forecasts), WIND_SCHEMA),
+        )
 
     def feature_rows(self, rows, day, forecasts=None):
         table = self.build(rows, forecasts)["forecast_features"]
@@ -187,10 +199,10 @@ class ForecastFeatures(GoldTest):
         rows = silver_rows(date(2026, 6, 1), date(2026, 6, 9))
         forecasts = forecast_rows(date(2026, 6, 7), date(2026, 6, 10))
         table = {r.hour_utc: r for r in self.build(rows, forecasts)["forecast_features"].collect()}
-        weather = lambda hour: tuple(table[hour])[-7:-1]
+        weather = lambda hour: tuple(table[hour])[-9:-1]
         # 12:00 UTC on the third day is hour 60 of the forecast, and the cities average +5.
         # Radiation comes from the next timestamp.
-        self.assertEqual(weather(datetime(2026, 6, 9, 12)), (65.0, 125.0, 188.0, 41.0, 77.0, 116.0))
+        self.assertEqual(weather(datetime(2026, 6, 9, 12)), (65.0, 125.0, 188.0, 1065.0, 41.0, 77.0, 116.0, 1041.0))
         # The day to predict has them too, up to its last hour.
         last = max(table)
         self.assertEqual((last, table[last].price_eur_mwh), (datetime(2026, 6, 10, 21), None))
@@ -205,6 +217,12 @@ class ForecastFeatures(GoldTest):
         with self.assertRaisesRegex(build.GoldError, "(?s)24 empty .*forecast_temperature_c\n.*25 empty .*_wm2\n"):
             self.build(rows, [r for r in forecast_rows(date(2026, 6, 1), date(2026, 6, 10))
                               if r[1] < datetime(2026, 6, 9, 22)])
+
+    def test_missing_wind_stops_the_build(self):
+        rows, forecasts = silver_rows(date(2026, 6, 1), date(2026, 6, 9)), forecast_rows(date(2026, 6, 1), date(2026, 6, 10))
+        winds = [r for r in wind_rows(forecasts) if r[1] < datetime(2026, 6, 9, 22)]
+        with self.assertRaisesRegex(build.GoldError, "24 empty values in forecast_wind_in_windy_places_kmh$"):
+            self.build(rows, forecasts, winds)
 
     def test_nothing_from_the_predicted_day_or_later_leaks_in(self):
         day = date(2026, 6, 9)
@@ -256,6 +274,8 @@ class Publishing(GoldTest):
         session.save(table, self.root / "silver" / "price_weather_hourly", ["hour_utc"])
         forecasts = spark.createDataFrame(forecast_rows(date(2026, 5, 30), date(2026, 6, 10)), FORECAST_SCHEMA)
         session.save(forecasts, self.root / "silver" / "weather_forecast_hourly", ["time_utc"])
+        winds = spark.createDataFrame(wind_rows(forecast_rows(date(2026, 5, 30), date(2026, 6, 10))), WIND_SCHEMA)
+        session.save(winds, self.root / "silver" / "wind_forecast_hourly", ["time_utc"])
 
     def test_the_whole_command(self):
         code, errors = self.run_command()

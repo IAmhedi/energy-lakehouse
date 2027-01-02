@@ -1,4 +1,4 @@
-"""Rebuild the four Silver tables from Bronze.
+"""Rebuild the five Silver tables from Bronze.
 
 docker compose run --rm spark
 """
@@ -37,14 +37,15 @@ def read_manifests(bronze: Path, source: str) -> list[tuple[int, dict]]:
     return manifests
 
 
-def read_weather(spark: SparkSession, folder: Path, manifests: list[tuple[int, dict]], suffix: str = "") -> DataFrame:
+def read_weather(spark: SparkSession, folder: Path, manifests: list[tuple[int, dict]], *columns) -> DataFrame:
     raw = spark.read.text(str(folder), wholetext=True)
     city_rows = [
         (year, position, city)
         for year, manifest in manifests
         for position, city in enumerate(manifest["cities_in_response_order"])
     ]
-    return transform.weather_hourly(raw, spark.createDataFrame(city_rows, "year int, position int, city string"), suffix)
+    cities = spark.createDataFrame(city_rows, "year int, position int, city string")
+    return transform.weather_hourly(raw, cities, *columns)
 
 
 def check_weather(weather: DataFrame, manifests: list[tuple[int, dict]]) -> list[str]:
@@ -54,10 +55,11 @@ def check_weather(weather: DataFrame, manifests: list[tuple[int, dict]]) -> list
 
 
 def build(spark: SparkSession, bronze: Path) -> dict[str, DataFrame]:
-    """Build and check all four tables. Nothing is written here."""
+    """Build and check all five tables. Nothing is written here."""
     price_files = read_manifests(bronze, "prices")
     weather_files = read_manifests(bronze, "weather")
     forecast_files = read_manifests(bronze, "weather_forecast")
+    wind_files = read_manifests(bronze, "wind_forecast")
 
     # Prices lie in year and in month folders, so read every file wherever it is.
     raw_prices = spark.read.schema(transform.PRICE_SCHEMA).json(
@@ -66,6 +68,7 @@ def build(spark: SparkSession, bronze: Path) -> dict[str, DataFrame]:
     prices = transform.price_intervals(raw_prices).cache()
     weather = read_weather(spark, bronze / "weather", weather_files).cache()
     forecast = read_weather(spark, bronze / "weather_forecast", forecast_files, FORECAST_SUFFIX).cache()
+    wind = read_weather(spark, bronze / "wind_forecast", wind_files, FORECAST_SUFFIX, ("wind_speed_100m",)).cache()
     joined = transform.price_weather_hourly(prices, weather).cache()
 
     expected_prices = sum(manifest["rows"] for _, manifest in price_files)
@@ -73,6 +76,7 @@ def build(spark: SparkSession, bronze: Path) -> dict[str, DataFrame]:
         "price_intervals": quality.check_prices(prices, expected_prices),
         "weather_hourly": check_weather(weather, weather_files),
         "weather_forecast_hourly": check_weather(forecast, forecast_files),
+        "wind_forecast_hourly": check_weather(wind, wind_files),
         "price_weather_hourly": quality.check_joined(joined, prices, weather),
     }
     problems = [f"{table}: {problem}" for table, found in results.items() for problem in found]
@@ -82,6 +86,7 @@ def build(spark: SparkSession, bronze: Path) -> dict[str, DataFrame]:
         "price_intervals": prices,
         "weather_hourly": weather,
         "weather_forecast_hourly": forecast,
+        "wind_forecast_hourly": wind,
         "price_weather_hourly": joined,
     }
 
@@ -90,6 +95,7 @@ SORT_BY = {
     "price_intervals": ["start_utc"],
     "weather_hourly": ["city", "time_utc"],
     "weather_forecast_hourly": ["city", "time_utc"],
+    "wind_forecast_hourly": ["city", "time_utc"],
     "price_weather_hourly": ["hour_utc"],
 }
 

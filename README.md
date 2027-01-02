@@ -10,9 +10,9 @@
 - **Winter is different.** In January, November and December 2026, power was still cheapest at night.
 - **Weekends are cheaper:** by 27% on average in 2026.
 - **Prices fell below zero in 474 hours of 2026.**
-- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €22.3/MWh, 34% lower than the best simple guess.
+- **Next-day prices can be predicted better than by guessing.** The forecast's average error in 2026 was €20.8/MWh, 39% lower than the best simple guess.
 
-2026 covers 1 January to 27 December.
+For the dashboard, 2026 covers 1 January to 27 December. The forecast was tested on the whole year.
 
 ## What is in it
 
@@ -91,6 +91,7 @@ Both commands exit with `0` if all is well and `1` if anything failed. Wrong opt
 | `prices` | German day-ahead prices (zone DE-LU), EUR/MWh | Every German local day |
 | `weather` | Temperature (°C), wind speed at 100 m (km/h) and solar radiation (W/m²) for Hamburg, Berlin, Cologne, Frankfurt and Munich | Every UTC hour |
 | `weather_forecast` | The same weather values for the same cities, as forecast 48 hours ahead. From 18 February 2024, when the archive becomes complete | Every UTC hour |
+| `wind_forecast` | Wind speed at 100 m, as forecast 48 hours ahead, for seven places with many wind turbines nearby: three at sea, two near the North Sea coast and two inland. From the same day | Every UTC hour |
 
 ```text
 data/bronze/prices/year=2019/response.json.gz            the exact API response, compressed
@@ -120,7 +121,7 @@ Copy-Item .env.example .env
 
 The first command also builds the image, which downloads Spark (about 800 MB) and Delta Lake once.
 
-Rebuild all four tables from Bronze:
+Rebuild all five tables from Bronze:
 
 ```powershell
 docker compose run --rm spark
@@ -137,6 +138,7 @@ Each table is a Delta Lake table in `data/silver/`. All times are in UTC, and th
 | `price_intervals` | One original price, lasting 60 or 15 minutes |
 | `weather_hourly` | One city, one hour |
 | `weather_forecast_hourly` | One city, one hour, as forecast 48 hours ahead |
+| `wind_forecast_hourly` | One windy place, one hour, as forecast 48 hours ahead |
 | `price_weather_hourly` | One hour, with its price and the average weather of the five cities |
 
 - **Hourly price:** the average of the hour's prices. The lowest and highest are kept too, because 15-minute prices can differ a lot within an hour.
@@ -179,7 +181,7 @@ docker compose stop
 | `calendar` | One German day: month, weekday, weekend and national holiday | Dashboard and forecast |
 | `forecast_features` | One hour to predict, with only facts known the day before. Includes the next day, whose price is still empty | Forecast |
 
-**The forecast table does not cheat.** Next-day prices are set around noon the day before. So the inputs are only the calendar, yesterday's prices (already published by then), older prices from the last seven days, and weather forecasts made 48 hours ahead. The actual weather is left out. A test changes everything from the predicted day onwards and proves that the inputs stay the same.
+**The forecast table does not cheat.** Next-day prices are set around noon the day before. So the inputs are only the calendar, yesterday's prices (already published by then), older prices from the last seven days, and weather and wind forecasts made 48 hours ahead. The actual weather is left out. A test changes everything from the predicted day onwards and proves that the inputs stay the same.
 
 **Delta Lake is the main copy, PostgreSQL is a copy for Power BI.** All three tables are replaced together in one transaction and compared with Delta Lake before it completes. If anything fails, PostgreSQL keeps its old tables.
 
@@ -215,23 +217,23 @@ They are stored like Gold: Delta Lake is the main copy, PostgreSQL the second.
 
 ## How good is the forecast?
 
-The model was chosen on 2025, then tested on 2026 (1 January to 27 December). It learns again each month, only from the two years before. The version without weather came first and was tested on 2026 too; the decision to add weather was still made on 2025, where it cut the error from 17.7 to 14.9.
+The model was chosen on 2025, then tested on 2026. It learns again each month, only from the two years before. The version without weather came first and was tested on 2026 too; the decision to add weather was still made on 2025, where it cut the error from 17.7 to 14.9. Wind from the windy places was added later in the same way: on 2025 it cut the error to 14.0, and on 2026 from 22.3 to 20.8.
 
 | 2026 | Average error, €/MWh | Real price in the 4 hours it picked as cheapest, €/MWh |
 |---|---|---|
-| Same hour yesterday | 35.7 | 72.0 |
-| Average of the last 7 days | 38.6 | 68.0 |
-| Half of each | 33.9 | 69.0 |
-| Both models, without weather | 25.8 | 67.5 |
-| Linear regression, with weather | 23.3 | 67.9 |
-| Gradient boosting, with weather | 23.9 | 67.1 |
-| **Both models, with weather (used)** | **22.3** | **66.6** |
-| *Knowing the real prices* | *0* | *64.1* |
+| Same hour yesterday | 35.7 | 71.5 |
+| Average of the last 7 days | 38.7 | 67.5 |
+| Half of each | 33.9 | 68.5 |
+| Both models, without weather | 25.8 | 67.0 |
+| Linear regression, with weather | 21.8 | 67.0 |
+| Gradient boosting, with weather | 22.6 | 66.3 |
+| **Both models, with weather (used)** | **20.8** | **65.9** |
+| *Knowing the real prices* | *0* | *63.6* |
 
-- **Weather forecasts help:** they cut the error by 13%, and in every month of 2026.
+- **Weather forecasts help:** they cut the error by 19%, and in every month of 2026. Almost a third of that comes from the wind in the windy places: the five cities are where people live, not where the turbines are.
 - **It predicts prices clearly better** than any simple guess, in every month.
 - **It finds cheap hours only a little better.** The average of the last 7 days is close: both get about 3 of the 4 cheapest hours right.
-- **It is weakest from September to December.** From October to December it guessed about €18/MWh too low on average, and weather did not fix that.
+- **It is weakest from September to December.** From October to December it guessed about €15/MWh too low on average, and weather did not fix that.
 
 **Why forecasts from 48 hours ahead?** The archive offers fixed distances. 24 hours ahead would include forecasts made after the noon auction, which is cheating. 48 hours is always early enough, so real use could do slightly better with fresher forecasts.
 
@@ -244,9 +246,9 @@ The model was chosen on 2025, then tested on 2026 (1 January to 27 December). It
 Airflow runs the steps above by itself, in this order:
 
 ```text
-prices ────────────────────┐
-                           ├─→ Silver → Gold → forecast
-weather → weather forecast ┘
+prices ────────────────────────────────────┐
+                                           ├─→ Silver → Gold → forecast
+weather → weather forecast → wind forecast ┘
 ```
 
 Build the images once, then start it. The Airflow image is large (about 3.4 GB):
@@ -337,7 +339,7 @@ Changing the password in `.env` later does not change it in a PostgreSQL that al
 - Prices come in 60-minute steps until 30 September 2025 and in 15-minute steps from 1 October 2025.
 - Price years follow German local time and weather years follow UTC, so the first price hour of 2019 has no matching weather.
 - Solar radiation is the average of the hour *before* its timestamp. Price timestamps mark the *start* of their period.
-- `weather` is a record of what happened. A fair price forecast must not use it as if it had been known in advance, so the model only uses `weather_forecast`.
+- `weather` is a record of what happened. A fair price forecast must not use it as if it had been known in advance, so the model only uses `weather_forecast` and `wind_forecast`.
 
 ## Sources and licences
 

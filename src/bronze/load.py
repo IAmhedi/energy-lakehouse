@@ -1,4 +1,4 @@
-"""Download raw prices, weather and weather forecasts.
+"""Download raw prices, weather, and weather and wind forecasts.
 
 One file per source and year, except the current year's prices, which come by month.
 

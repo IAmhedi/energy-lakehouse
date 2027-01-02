@@ -30,7 +30,8 @@ class Steps(unittest.TestCase):
             "download_prices": set(),
             "download_weather": set(),
             "download_weather_forecast": {"download_weather"},
-            "build_silver": {"download_prices", "download_weather_forecast"},
+            "download_wind_forecast": {"download_weather_forecast"},
+            "build_silver": {"download_prices", "download_wind_forecast"},
             "build_gold": {"build_silver"},
             "forecast": {"build_gold"},
         })

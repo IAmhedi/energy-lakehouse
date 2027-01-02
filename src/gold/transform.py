@@ -7,10 +7,12 @@ from src.silver.transform import add_german_time, average_weather
 
 HOURS_PER_GROUP = 4  # "cheap" and "expensive" mean the 4 lowest and 4 highest hours of a day
 HISTORY_DAYS = 7  # the forecast looks back one week
+# The first three are averages of the five cities, the last one of the windy places.
+FORECAST_NAMES = ("temperature_c", "wind_speed_100m_kmh", "radiation_wm2", "wind_in_windy_places_kmh")
 WEATHER_FORECASTS = [
     f"forecast_{name}{when}"
     for when in ("", "_day_before")
-    for name in ("temperature_c", "wind_speed_100m_kmh", "radiation_wm2")
+    for name in FORECAST_NAMES
 ]
 
 
@@ -38,7 +40,9 @@ def price_hours(silver: DataFrame) -> DataFrame:
     )
 
 
-def forecast_features(silver: DataFrame, calendar: DataFrame, weather_forecast: DataFrame) -> DataFrame:
+def forecast_features(
+    silver: DataFrame, calendar: DataFrame, weather_forecast: DataFrame, wind_forecast: DataFrame
+) -> DataFrame:
     """One row per hour to predict, holding only facts known before the auction.
 
     The auction for a day closes around noon the day before. By then every price of that day
@@ -88,10 +92,13 @@ def forecast_features(silver: DataFrame, calendar: DataFrame, weather_forecast: 
         F.max("price_eur_mwh").alias("yesterday_highest"),
         F.max_by("price_eur_mwh", "hour_utc").alias("yesterday_last_hour"),
     )
-    forecast = average_weather(weather_forecast)
+    wind = wind_forecast.groupBy(F.col("time_utc").alias("hour_utc")).agg(
+        F.round(F.avg("wind_speed_100m_kmh"), 3).alias("wind_in_windy_places_kmh")
+    )
+    forecast = average_weather(weather_forecast).join(wind, "hour_utc", "left")
     # Yesterday's prices came with yesterday's weather, so the change in weather matters.
     day_before = forecast.withColumn("hour_utc", F.col("hour_utc") + F.expr("INTERVAL 24 HOURS"))
-    for name in ("temperature_c", "wind_speed_100m_kmh", "radiation_wm2"):
+    for name in FORECAST_NAMES:
         forecast = forecast.withColumnRenamed(name, f"forecast_{name}")
         day_before = day_before.withColumnRenamed(name, f"forecast_{name}_day_before")
     return (

@@ -50,8 +50,10 @@ CREATE TABLE forecast_features (
     forecast_temperature_c                  double precision,
     forecast_wind_speed_100m_kmh            double precision,
     forecast_radiation_wm2                  double precision,
+    forecast_wind_in_windy_places_kmh       double precision,
     forecast_temperature_c_day_before       double precision,  -- the same for 24 hours earlier
     forecast_wind_speed_100m_kmh_day_before double precision,
     forecast_radiation_wm2_day_before       double precision,
+    forecast_wind_in_windy_places_kmh_day_before double precision,
     price_eur_mwh          double precision            -- the answer to predict; empty for the next day
 );

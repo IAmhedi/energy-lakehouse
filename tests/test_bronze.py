@@ -15,7 +15,8 @@ from unittest import mock
 from src.bronze import check, load, storage
 from src.bronze.download import Downloader, DownloadError, retry_after_seconds
 from src.bronze.sources import (
-    CITIES, FORECAST_VARIABLES, SOURCES, WEATHER_VARIABLES, IncompleteResponse, check_prices, price_url,
+    CITIES, FORECAST_VARIABLES, SOURCES, WEATHER_VARIABLES, WIND_VARIABLES, WINDY_PLACES, IncompleteResponse,
+    check_prices, price_url,
 )
 
 CET, CEST = timezone(timedelta(hours=1)), timezone(timedelta(hours=2))
@@ -44,7 +45,7 @@ def price_payload(start, end, quarters_from=date(2025, 10, 1)):
     return {"bidding_zone": "DE-LU", "data": rows}
 
 
-def weather_payload(start, end, variables=WEATHER_VARIABLES):
+def weather_payload(start, end, variables=WEATHER_VARIABLES, places=CITIES):
     hours = ((end - start).days + 1) * 24
     first = datetime(start.year, start.month, start.day)
     times = [(first + timedelta(hours=i)).strftime("%Y-%m-%dT%H:%M") for i in range(hours)]
@@ -53,7 +54,7 @@ def weather_payload(start, end, variables=WEATHER_VARIABLES):
             "latitude": lat + 0.02, "longitude": lon - 0.02, "utc_offset_seconds": 0,
             "hourly": {"time": list(times), **{v: [1.0] * hours for v in variables}},
         }
-        for lat, lon in CITIES.values()
+        for lat, lon in places.values()
     ]
 
 
@@ -105,6 +106,13 @@ class WeatherChecks(unittest.TestCase):
         with self.assertRaises(KeyError):
             SOURCES["weather_forecast"].check(body, self.start, self.end)
 
+    def test_windy_places_are_not_the_cities(self):
+        check_wind = lambda places: SOURCES["wind_forecast"].check(
+            encode(weather_payload(self.start, self.end, WIND_VARIABLES, places)), self.start, self.end)
+        self.assertEqual(check_wind(WINDY_PLACES)["rows"], 4 * 24 * 7)
+        with self.assertRaises(IncompleteResponse):
+            check_wind(CITIES)
+
     def test_bad_responses_are_rejected(self):
         cases = {
             "missing city": lambda p: p.pop(),
@@ -131,6 +139,9 @@ class Urls(unittest.TestCase):
         url = SOURCES["weather_forecast"].url(start, end)
         self.assertTrue(url.startswith("https://previous-runs-api.open-meteo.com/v1/forecast?"))
         self.assertIn("hourly=temperature_2m_previous_day2,wind_speed_100m_previous_day2,shortwave_", url)
+        url = SOURCES["wind_forecast"].url(start, end)
+        self.assertIn("latitude=54.0,54.45,54.83,53.37,54.48,53.32,52.13&", url)
+        self.assertIn("hourly=wind_speed_100m_previous_day2&timezone=UTC", url)
         url = SOURCES["weather"].url(start, end)
         self.assertTrue(url.startswith("https://archive-api.open-meteo.com/v1/archive?"))
         self.assertIn("latitude=53.55,52.52,50.94,50.11,48.14&", url)
@@ -231,9 +242,10 @@ class FakeDownloader:
         parts = dict(p.split("=") for p in url.split("?")[1].split("&"))
         if "bzn" in parts:
             return encode(price_payload(date.fromisoformat(parts["start"]), date.fromisoformat(parts["end"])))
-        return encode(weather_payload(
-            date.fromisoformat(parts["start_date"]), date.fromisoformat(parts["end_date"]),
-            FORECAST_VARIABLES if "previous-runs" in url else WEATHER_VARIABLES))
+        days = date.fromisoformat(parts["start_date"]), date.fromisoformat(parts["end_date"])
+        if parts["hourly"] == WIND_VARIABLES[0]:
+            return encode(weather_payload(*days, WIND_VARIABLES, WINDY_PLACES))
+        return encode(weather_payload(*days, FORECAST_VARIABLES if "previous-runs" in url else WEATHER_VARIABLES))
 
 
 class Loading(unittest.TestCase):
@@ -280,7 +292,7 @@ class Loading(unittest.TestCase):
 
     def test_second_run_only_refreshes_the_current_year(self):
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 8))
+        self.assertEqual((code, len(urls)), (0, 10))
         # A past year is one request; the current year's prices come by month.
         self.assertEqual(
             [url.split("DE-LU&")[1] for url in urls[:4]],
@@ -290,9 +302,10 @@ class Loading(unittest.TestCase):
         # Today's prices are known, today's weather is not finished, and tomorrow is forecast.
         self.assertIn("end_date=2026-03-09", urls[5])
         self.assertIn("end_date=2026-03-11", urls[7])
+        self.assertIn("end_date=2026-03-11", urls[9])
         before = self.files()
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 3))
+        self.assertEqual((code, len(urls)), (0, 4))
         self.assertIn("start=2026-03-01&end=2026-03-10", urls[0])
         self.assertTrue(all("start_date=2026-01-01" in url for url in urls[1:]))
         self.assertEqual(self.files(), before)
@@ -307,7 +320,7 @@ class Loading(unittest.TestCase):
     def test_new_years_day_has_prices_but_no_weather_yet(self):
         self.now = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
         code, urls = self.run_loader("--from-year", "2026")
-        self.assertEqual((code, len(urls)), (0, 2))
+        self.assertEqual((code, len(urls)), (0, 3))
         self.assertIn("start=2026-01-01&end=2026-01-01", urls[0])
         self.assertIn("start_date=2026-01-01&end_date=2026-01-02", urls[1])
         with mock.patch.object(check, "FIRST_YEAR", 2026):
@@ -316,7 +329,7 @@ class Loading(unittest.TestCase):
     def test_on_31_december_only_the_forecast_reaches_the_new_year(self):
         self.now = datetime(2025, 12, 31, 8, tzinfo=timezone.utc)
         code, urls = self.run_loader("--from-year", "2025")
-        self.assertEqual((code, len(urls)), (0, 12 + 1 + 2))
+        self.assertEqual((code, len(urls)), (0, 12 + 1 + 2 * 2))
         self.assertIn("start_date=2026-01-01&end_date=2026-01-01", urls[-1])
         with mock.patch.object(check, "FIRST_YEAR", 2025):
             self.assertEqual(check.main(["--data-dir", str(self.root)]), 0)

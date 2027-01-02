@@ -66,6 +66,6 @@ with DAG(
         skip_on_exit_code=AUCTION_IS_OVER,
     )
 
-    # Both weather sources share one website and its limits, so they take turns.
-    download("weather") >> download("weather_forecast") >> silver
+    # The three weather sources share one website and its limits, so they take turns.
+    download("weather") >> download("weather_forecast") >> download("wind_forecast") >> silver
     download("prices") >> silver >> gold >> forecast

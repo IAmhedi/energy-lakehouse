@@ -62,7 +62,7 @@ def check_prices(prices: DataFrame, expected_rows: int) -> list[str]:
 
 
 def check_weather(weather: DataFrame, expected_rows: int, cities: int) -> list[str]:
-    columns = ["temperature_c", "wind_speed_100m_kmh", "radiation_previous_hour_wm2"]
+    columns = [c for c in weather.columns if c in LIMITS]
     seconds = F.unix_timestamp("time_utc")
     r = weather.agg(
         F.count("*").alias("rows"),

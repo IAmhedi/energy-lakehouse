@@ -19,7 +19,7 @@ except ImportError:
 from pyspark.sql import functions as F
 
 from src.bronze import storage
-from src.bronze.sources import CITIES, FORECAST_VARIABLES
+from src.bronze.sources import CITIES, FORECAST_VARIABLES, WIND_VARIABLES, WINDY_PLACES
 from src.silver import build, quality, session
 from tests.test_bronze import encode, price_payload, weather_payload
 
@@ -45,7 +45,7 @@ class SilverTest(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def save_bronze(self, start, end, change_prices=None, change_weather=None, cities=tuple(CITIES),
-                    weather_end=None, change_forecast=None):
+                    weather_end=None, change_forecast=None, change_wind=None):
         prices, weather = price_payload(start, end), weather_payload(start, weather_end or end)
         for city in weather:  # each hour gets its own number, so a wrong shift is visible
             hours = len(city["hourly"]["time"])
@@ -74,6 +74,16 @@ class SilverTest(unittest.TestCase):
             self.root / "bronze/weather_forecast" / f"year={start.year}",
             encode(forecast),
             {"rows": len(CITIES) * hours, "cities_in_response_order": list(CITIES)},
+        )
+        wind = weather_payload(start, end + timedelta(days=1), WIND_VARIABLES, WINDY_PLACES)
+        for number, place in enumerate(wind):
+            place["hourly"][WIND_VARIABLES[0]] = [float(i % 50 + number) for i in range(hours)]
+        if change_wind:
+            change_wind(wind)
+        storage.save(
+            self.root / "bronze/wind_forecast" / f"year={start.year}",
+            encode(wind),
+            {"rows": len(WINDY_PLACES) * hours, "cities_in_response_order": list(WINDY_PLACES)},
         )
 
     def build(self):
@@ -179,6 +189,14 @@ class Rules(SilverTest):
         self.assertEqual(tables["weather_hourly"].count(), 24 * 5)
         self.assertEqual(tables["weather_forecast_hourly"].count(), 48 * 5)
 
+    def test_wind_in_the_windy_places(self):
+        self.save_bronze(date(2025, 6, 5), date(2025, 6, 5))
+        wind = self.build()["wind_forecast_hourly"]
+        self.assertEqual(wind.columns, ["city", "time_utc", "wind_speed_100m_kmh"])
+        self.assertEqual(wind.count(), 48 * 7)
+        found = {r.city: r.wind_speed_100m_kmh for r in wind.where("time_utc = '2025-06-05 12:00:00'").collect()}
+        self.assertEqual(found, {place: 12.0 + i for i, place in enumerate(WINDY_PLACES)})
+
 
 class Failures(SilverTest):
     day = (date(2025, 10, 5), date(2025, 10, 5))
@@ -222,6 +240,16 @@ class Failures(SilverTest):
             *self.day, change_forecast=lambda w: w[0]["hourly"]["wind_speed_100m_previous_day2"].__setitem__(3, None))
         with self.assertRaisesRegex(build.SilverError, "weather_forecast_hourly: 1 empty values"):
             self.build()
+
+    def test_bad_wind_stops_the_build(self):
+        cases = {
+            "null": (lambda w: w[0]["hourly"][WIND_VARIABLES[0]].__setitem__(3, None), "1 empty values"),
+            "missing place": (lambda w: w.pop(), "6 cities, expected 7"),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(build.SilverError, f"wind_forecast_hourly: .*{reason}"):
+                self.save_bronze(*self.day, change_wind=change)
+                self.build()
 
     def test_old_weather_stops_the_build(self):
         # Weather for the newest day is allowed to be missing, but not for longer.

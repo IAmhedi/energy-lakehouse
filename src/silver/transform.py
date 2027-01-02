@@ -8,6 +8,14 @@ GERMAN_TIME = "Europe/Berlin"
 PRICE_SCHEMA = "data array<struct<timestamp string, values struct<day_ahead_price double>>>"
 
 
+# The names in the responses, and ours.
+WEATHER_COLUMNS = {
+    "temperature_2m": "temperature_c",
+    "wind_speed_100m": "wind_speed_100m_kmh",
+    "shortwave_radiation": "radiation_previous_hour_wm2",
+}
+
+
 def add_german_time(table: DataFrame, utc_column: str) -> DataFrame:
     german = F.from_utc_timestamp(utc_column, GERMAN_TIME)
     return table.withColumn("german_date", F.to_date(german)).withColumn("german_hour", F.hour(german))
@@ -26,13 +34,15 @@ def price_intervals(raw: DataFrame) -> DataFrame:
     return add_german_time(prices, "start_utc")
 
 
-def weather_hourly(raw: DataFrame, cities: DataFrame, suffix: str = "") -> DataFrame:
+def weather_hourly(
+    raw: DataFrame, cities: DataFrame, suffix: str = "", variables: tuple[str, ...] = tuple(WEATHER_COLUMNS)
+) -> DataFrame:
     """One row per city and hour. suffix is how the response's column names end.
 
     raw:    year, value (the whole response as text)
     cities: year, position, city (the response has no names; the Bronze manifest has the order)
     """
-    names = [name + suffix for name in ("temperature_2m", "wind_speed_100m", "shortwave_radiation")]
+    names = [name + suffix for name in variables]
     columns = ", ".join(f"{name} array<double>" for name in names)
     schema = f"array<struct<hourly struct<time array<string>, {columns}>>>"
     by_city = raw.select("year", F.posexplode(F.from_json("value", schema)).alias("position", "answer"))
@@ -44,9 +54,7 @@ def weather_hourly(raw: DataFrame, cities: DataFrame, suffix: str = "") -> DataF
     return hourly.join(F.broadcast(cities), ["year", "position"], "left").select(
         "city",
         F.to_timestamp("hour.time", "yyyy-MM-dd'T'HH:mm").alias("time_utc"),
-        F.col(f"hour.{names[0]}").alias("temperature_c"),
-        F.col(f"hour.{names[1]}").alias("wind_speed_100m_kmh"),
-        F.col(f"hour.{names[2]}").alias("radiation_previous_hour_wm2"),
+        *(F.col(f"hour.{name}{suffix}").alias(WEATHER_COLUMNS[name]) for name in variables),
     )
 
 
