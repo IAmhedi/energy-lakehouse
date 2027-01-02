@@ -32,7 +32,8 @@ def read(gold: Path, name: str) -> pd.DataFrame | None:
 def save(gold: Path, name: str, rows: pd.DataFrame, mode: str) -> None:
     """mode is "append" or "overwrite". Either happens completely or not at all."""
     rows = rows.assign(german_date=rows["german_date"].dt.date) if "german_date" in rows else rows
-    write_deltalake(gold / name, rows.reset_index(drop=True), mode=mode)
+    write_deltalake(gold / name, rows.reset_index(drop=True), mode=mode,
+                    schema_mode="overwrite" if mode == "overwrite" else "merge")  # older rows may have fewer columns
 
 
 def publish(gold: Path, names: list[str], schema: str = "public") -> None:
@@ -45,7 +46,8 @@ def publish(gold: Path, names: list[str], schema: str = "public") -> None:
                 rows = read(gold, name)
                 for column in rows.select_dtypes("datetimetz"):
                     rows[column] = rows[column].dt.tz_localize(None)  # still UTC, like the other tables
-                data = [tuple(row) for row in rows.astype(object).itertuples(index=False)]
+                rows = rows.astype(object).where(rows.notna(), None)
+                data = [tuple(row) for row in rows.itertuples(index=False)]
                 table, columns = sql.Identifier(name), sql.SQL(", ").join(map(sql.Identifier, rows.columns))
                 cursor.execute(sql.SQL("DELETE FROM {}").format(table))
                 with cursor.copy(sql.SQL("COPY {} ({}) FROM STDIN").format(table, columns)) as copy:

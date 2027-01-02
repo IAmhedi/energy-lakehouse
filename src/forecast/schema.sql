@@ -4,6 +4,8 @@ CREATE TABLE IF NOT EXISTS price_forecast (
     german_date             date NOT NULL,
     german_hour             smallint NOT NULL,
     predicted_eur_mwh       double precision NOT NULL,
+    low_eur_mwh             double precision,  -- the range between low and high aims to
+    high_eur_mwh            double precision,  -- hold the real price 8 times out of 10
     simple_guess_eur_mwh    double precision NOT NULL,
     is_predicted_cheapest_4 boolean NOT NULL,
     model                   text NOT NULL,
@@ -17,6 +19,8 @@ CREATE TABLE IF NOT EXISTS forecast_test (
     german_date          date NOT NULL,
     german_hour          smallint NOT NULL,
     predicted_eur_mwh    double precision NOT NULL,
+    low_eur_mwh          double precision,
+    high_eur_mwh         double precision,
     simple_guess_eur_mwh double precision NOT NULL,
     price_eur_mwh        double precision NOT NULL
 );
@@ -31,3 +35,9 @@ CREATE TABLE IF NOT EXISTS forecast_scores (
     days                 smallint NOT NULL,
     PRIMARY KEY (year, model)
 );
+
+-- Databases made before the ranges existed.
+ALTER TABLE price_forecast
+    ADD COLUMN IF NOT EXISTS low_eur_mwh double precision, ADD COLUMN IF NOT EXISTS high_eur_mwh double precision;
+ALTER TABLE forecast_test
+    ADD COLUMN IF NOT EXISTS low_eur_mwh double precision, ADD COLUMN IF NOT EXISTS high_eur_mwh double precision;

@@ -10,14 +10,15 @@ from pathlib import Path
 import pandas as pd
 
 from src.forecast import store
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, predict_all, training_rows
+from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, predict_all, price_range, training_rows
 
 CHOICE_YEAR, TEST_YEAR = 2025, 2026
 HOURS = 4
+RANGE = ["low_eur_mwh", "high_eur_mwh"]
 
 
 def backtest(rows: pd.DataFrame, year: int) -> pd.DataFrame:
-    """Predict a past year month by month. Each month, the models learn again from earlier days only."""
+    """Predict a past year month by month, with ranges. Each month, we learn again from earlier days only."""
     parts = []
     known = rows[rows[ANSWER].notna()]
     for month, new in known[known["german_date"].dt.year == year].groupby(known["german_date"].dt.month):
@@ -26,7 +27,7 @@ def backtest(rows: pd.DataFrame, year: int) -> pd.DataFrame:
         predicted = {name: guess(past, questions) for name, guess in GUESSES.items()}
         for weather in (False, True):
             predicted |= predict_all(past, questions, weather)
-        parts.append(pd.DataFrame(predicted))
+        parts.append(pd.DataFrame(predicted).join(price_range(past, questions, predicted[CHOSEN])))
     return pd.concat(parts)
 
 
@@ -60,15 +61,20 @@ def main(argv: list[str] | None = None) -> int:
         for year in (CHOICE_YEAR, TEST_YEAR):
             predictions = backtest(rows, year)
             real = rows.loc[predictions.index]
+            ranges = predictions[RANGE]
+            predictions = predictions.drop(columns=RANGE)
             found = [{"year": year, "model": name, **score(real, predictions[name])} for name in predictions]
             scores += found
             table = pd.DataFrame(found).drop(columns="year").set_index("model")
-            print(f"{year}, {'used to choose the model' if year == CHOICE_YEAR else 'the final test'}\n{table.to_string()}\n")
+            print(f"{year}, {'used to choose the model' if year == CHOICE_YEAR else 'the final test'}\n{table.to_string()}")
+            inside = real[ANSWER].between(ranges[RANGE[0]], ranges[RANGE[1]]).mean()
+            print(f"The real price was in the range in {inside:.0%} of hours. The aim is 80%.\n")
             best = table["average_error"].drop(list(GUESSES)).idxmin()
             if year == CHOICE_YEAR and best != CHOSEN:
                 print(f"NOTE: {best} was better in {year}, but models.py uses {CHOSEN}\n")
         test = real[["hour_utc", "german_date", "german_hour"]].assign(
             predicted_eur_mwh=predictions[CHOSEN].round(2),
+            **ranges,
             simple_guess_eur_mwh=predictions[SIMPLE_GUESS].round(2),
             price_eur_mwh=real[ANSWER],
         )

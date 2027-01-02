@@ -65,6 +65,11 @@ def daily_errors(test: pd.DataFrame) -> pd.DataFrame:
     }).groupby(test.german_date).mean()
 
 
+def share_in_range(test: pd.DataFrame) -> float:
+    """How often the real price was inside the range. The aim is 0.8."""
+    return test.price_eur_mwh.between(test.low_eur_mwh, test.high_eur_mwh).mean()
+
+
 def picked_and_average(test: pd.DataFrame) -> tuple[float, float]:
     """The real price in the 4 hours the model picked each day, and in all hours."""
     order = test.sort_values(["predicted_eur_mwh", "hour_utc"]).groupby("german_date").cumcount()

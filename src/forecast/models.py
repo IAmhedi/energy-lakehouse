@@ -36,6 +36,7 @@ WEATHER = [
 # Older prices describe another market: less solar power, and the 2022 energy crisis.
 # On 2025, two years gave smaller errors than one year or the whole history.
 TRAINING_YEARS = 2
+RANGE_DAYS = 60
 
 
 def training_rows(rows: pd.DataFrame, first_day: pd.Timestamp) -> pd.DataFrame:
@@ -107,6 +108,26 @@ def predict_all(past: pd.DataFrame, new: pd.DataFrame, weather: bool) -> dict[st
         f"gradient boosting, {label}": boosting,
         f"average of both, {label}": (linear + boosting) / 2,
     }
+
+
+def price_range(past: pd.DataFrame, new: pd.DataFrame, predicted: pd.Series) -> pd.DataFrame:
+    """A range that aims to hold the real price 8 times out of 10, judging by our own recent errors.
+
+    We predict the last 60 days as if they were unknown, and see how wrong that was at about the
+    same hour. One time in ten the price was even lower than the low end, and one in ten even higher.
+    """
+    is_recent = past["german_date"] > past["german_date"].max() - pd.Timedelta(days=RANGE_DAYS)
+    recent = past[is_recent]
+    errors = recent[ANSWER] - predict_all(past[~is_recent], recent.drop(columns=ANSWER), weather=True)[CHOSEN]
+    by_hour = {}
+    for hour in range(24):  # the hour itself and its two neighbours, across midnight too
+        near = recent["german_hour"].isin([(hour - 1) % 24, hour, (hour + 1) % 24])
+        by_hour[hour] = errors[near].quantile([0.1, 0.9]).tolist()
+    low, high = (predicted + new["german_hour"].map(lambda hour: by_hour[hour][end]) for end in (0, 1))
+    return pd.DataFrame({
+        "low_eur_mwh": low.clip(upper=predicted).round(2),  # the forecast itself is always inside
+        "high_eur_mwh": high.clip(lower=predicted).round(2),
+    })
 
 
 GUESSES = {

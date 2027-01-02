@@ -13,7 +13,7 @@ import pandas as pd
 
 from src.forecast import store
 from src.forecast.evaluate import cheapest_hours
-from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, TRAINING_YEARS, predict_all, training_rows
+from src.forecast.models import ANSWER, CHOSEN, GUESSES, SIMPLE_GUESS, TRAINING_YEARS, predict_all, price_range, training_rows
 
 GERMANY = ZoneInfo("Europe/Berlin")
 AUCTION_IS_OVER = 99  # exit code: nothing went wrong, but it is too late to predict
@@ -36,8 +36,10 @@ def forecast(rows: pd.DataFrame, now: datetime) -> pd.DataFrame:
     past = training_rows(rows, day)
     if past["german_date"].nunique() < TRAINING_YEARS * 365:
         raise store.ForecastError(f"the model needs {TRAINING_YEARS} years of prices before {day.date()}")
+    predicted = predict_all(past, new, weather=True)[CHOSEN].round(2)
     table = new[["hour_utc", "german_date", "german_hour"]].assign(
-        predicted_eur_mwh=predict_all(past, new, weather=True)[CHOSEN].round(2),
+        predicted_eur_mwh=predicted,
+        **price_range(past, new, predicted),
         simple_guess_eur_mwh=GUESSES[SIMPLE_GUESS](past, new).round(2),
     )
     return table.assign(
@@ -74,10 +76,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAILED: {error}", file=sys.stderr)
         return 1
 
-    print(f"Forecast for {day}, EUR/MWh (* marks the 4 cheapest hours)")
+    print(f"Forecast for {day}, EUR/MWh, with its likely range (* marks the 4 cheapest hours)")
     for row in table.itertuples():
         star = "*" if row.is_predicted_cheapest_4 else ""
-        print(f"  {row.german_hour:02}:00  {row.predicted_eur_mwh:7.2f} {star}")
+        print(f"  {row.german_hour:02}:00  {row.predicted_eur_mwh:7.2f}  ({row.low_eur_mwh:.0f} to {row.high_eur_mwh:.0f}) {star}")
     if not table["made_before_auction"].all():
         print("NOTE: made after the auction closed, so the real prices could already be known.")
     return 0

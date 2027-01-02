@@ -209,8 +209,8 @@ docker compose run --rm forecast python3 -m unittest tests.test_forecast
 
 | Table | One row is |
 |---|---|
-| `price_forecast` | One predicted hour. A saved forecast is never rewritten, and it records whether it was made before the auction closed |
-| `forecast_test` | One hour of 2026, with the predicted and the real price |
+| `price_forecast` | One predicted hour, with its likely range. A saved forecast is never rewritten, and it records whether it was made before the auction closed |
+| `forecast_test` | One hour of 2026, with the predicted price, its range and the real price |
 | `forecast_scores` | One model in one year |
 
 They are stored like Gold: Delta Lake is the main copy, PostgreSQL the second.
@@ -234,6 +234,9 @@ The model was chosen on 2025, then tested on 2026. It learns again each month, o
 - **It predicts prices clearly better** than any simple guess, in every month.
 - **It finds cheap hours only a little better.** The average of the last 7 days is close: both get about 3 of the 4 cheapest hours right.
 - **It is weakest from September to December.** From October to December it guessed about €15/MWh too low on average, and weather did not fix that.
+- **Its range is a little too narrow.** Each forecast has a low and a high price that should hold the real price in 80% of hours. In 2026 they held it in 73%, and in some months only in about 55%.
+
+**How is the range made?** We predict the last 60 days as if they were unknown, and look at how wrong that was around the same hour of the day. The range leaves out the lowest and the highest 10% of those errors. It was chosen on 2025 among five versions, where it held 78%. It is too narrow when prices suddenly become wilder than in the last 60 days. It was not adjusted after seeing 2026, because then the test would no longer be honest.
 
 **Why forecasts from 48 hours ahead?** The archive offers fixed distances. 24 hours ahead would include forecasts made after the noon auction, which is cheating. 48 hours is always early enough, so real use could do slightly better with fresher forecasts.
 
@@ -294,7 +297,7 @@ About €25 a month on Azure if it is built to match its size, and about €1,23
 docker compose up -d app
 ```
 
-Then open http://localhost:8501. It shows the next day's cheapest hours, compares the predicted and real prices of any day in the test, and gives the model's score, including its worst day. Stop it with `docker compose stop app`.
+Then open http://localhost:8501. It shows the next day's cheapest hours and the likely range of each price, compares the predicted and real prices of any day in the test, and gives the model's score, including its worst day. Stop it with `docker compose stop app`.
 
 Run its tests:
 

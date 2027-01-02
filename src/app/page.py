@@ -64,15 +64,20 @@ def show_next_day(forecast: pd.DataFrame) -> None:
     table = pd.DataFrame({
         "Hour": labels,
         "Predicted price, €/MWh": forecast.predicted_eur_mwh,
+        "Low": forecast.low_eur_mwh,
+        "High": forecast.high_eur_mwh,
         "Hours": forecast.is_predicted_cheapest_4.map({True: "4 cheapest hours", False: "Other hours"}),
     })
     bars = alt.Chart(table).mark_bar(cornerRadiusEnd=3).encode(
         x=hours_axis(labels),
         y=alt.Y("Predicted price, €/MWh:Q", title="€/MWh"),
         color=alt.Color("Hours:N", scale=alt.Scale(domain=["4 cheapest hours", "Other hours"], range=[CHEAP, OTHER])),
-        tooltip=["Hour", alt.Tooltip("Predicted price, €/MWh:Q", format=".1f")],
+        tooltip=["Hour", *(alt.Tooltip(f"{name}:Q", format=".1f") for name in ("Predicted price, €/MWh", "Low", "High"))],
     )
-    st.altair_chart(style(bars, 300), width="stretch", theme=None)
+    ranges = alt.Chart(table).mark_rule(color=INK, opacity=0.55, strokeWidth=1.5).encode(
+        x=hours_axis(labels), y=alt.Y("Low:Q", title="€/MWh"), y2="High:Q")
+    st.altair_chart(style(bars + ranges, 300), width="stretch", theme=None)
+    st.caption("The thin lines show the range. It aims to hold the real price 8 times out of 10; its real score is below.")
     made = forecast.made_at_utc[0]
     if forecast.made_before_auction.all():
         st.caption(f"Made on {made:%d %B %Y at %H:%M} UTC, before the auction that set the real prices.")
@@ -100,10 +105,15 @@ def show_past_day(test: pd.DataFrame, errors: pd.DataFrame) -> None:
         f"and the best simple guess by {euros(guess)}."
     )
     labels = data.hour_labels(rows.german_hour)
-    table = pd.DataFrame({"Hour": labels, "Predicted": rows.predicted_eur_mwh, "Real": rows.price_eur_mwh})
-    long = table.melt("Hour", var_name="Line", value_name="Price")
+    table = pd.DataFrame({
+        "Hour": labels, "Predicted": rows.predicted_eur_mwh, "Low": rows.low_eur_mwh, "High": rows.high_eur_mwh,
+        "Real": rows.price_eur_mwh,
+    })
+    long = table.melt("Hour", ["Real", "Predicted"], var_name="Line", value_name="Price")
     base = alt.Chart(long).encode(x=hours_axis(labels), y=alt.Y("Price:Q", title="€/MWh"))
     colour = alt.Color("Line:N", scale=alt.Scale(domain=["Real", "Predicted"], range=[INK, FORECAST]))
+    band = alt.Chart(table).mark_area(color=FORECAST, opacity=0.15).encode(
+        x=hours_axis(labels), y=alt.Y("Low:Q", title="€/MWh"), y2="High:Q")
     lines = base.mark_line(strokeWidth=2.5).encode(color=colour)
     nearest = alt.selection_point(nearest=True, on="pointerover", fields=["Hour"], empty=False)
     rule = (
@@ -111,11 +121,12 @@ def show_past_day(test: pd.DataFrame, errors: pd.DataFrame) -> None:
         .encode(
             x=hours_axis(labels),
             opacity=alt.condition(nearest, alt.value(0.5), alt.value(0)),
-            tooltip=["Hour", alt.Tooltip("Real:Q", format=".1f"), alt.Tooltip("Predicted:Q", format=".1f")],
+            tooltip=["Hour", *(alt.Tooltip(f"{name}:Q", format=".1f") for name in ("Real", "Predicted", "Low", "High"))],
         )
         .add_params(nearest)
     )
-    st.altair_chart(style(lines + rule, 300), width="stretch", theme=None)
+    st.altair_chart(style(band + lines + rule, 300), width="stretch", theme=None)
+    st.caption("The shaded area is the range we would have given: wide means less sure.")
     with st.expander("Show these prices as a table"):
         st.dataframe(table, hide_index=True, width="stretch")
 
@@ -153,6 +164,7 @@ def show_scores(test: pd.DataFrame, errors: pd.DataFrame, scores: pd.DataFrame) 
         f"- **Using its 4 cheapest hours paid off:** they cost {euros(picked)} on average, against {euros(average)} "
         f"for all hours. The simple 7-day average gets close, at {euros(week)}.\n"
         f"- **It beat the best simple guess on {(errors.model < errors.guess).sum()} of {len(errors)} days,** so not always.\n"
+        f"- **Its range held the real price in {data.share_in_range(test):.0%} of hours.** The aim is 80%.\n"
         f"- **It can be very wrong.** Its worst day was {worst.day} {worst:%B}, with an average error of "
         f"{euros(errors.model.max())}."
     )

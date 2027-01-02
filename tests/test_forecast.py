@@ -68,7 +68,8 @@ class Models(unittest.TestCase):
         predictions = evaluate.backtest(rows, 2026)
         self.assertEqual(set(predictions), {*models.GUESSES} | {
             f"{name}, {weather}" for weather in ("with weather", "without weather")
-            for name in ("linear regression", "gradient boosting", "average of both")})
+            for name in ("linear regression", "gradient boosting", "average of both")} | {*evaluate.RANGE})
+        predictions = predictions.drop(columns=evaluate.RANGE)
         real = rows.loc[predictions.index]
         self.assertEqual(real.german_date.nunique(), 59)
         errors = {name: evaluate.score(real, predictions[name])["average_error"] for name in predictions}
@@ -94,6 +95,32 @@ class Models(unittest.TestCase):
         rows = feature_rows("2023-01-01", "2026-03-10", next_day=False)
         used = models.training_rows(rows, pd.Timestamp("2026-03-01")).german_date
         self.assertEqual((used.min(), used.max()), (pd.Timestamp("2024-03-01"), pd.Timestamp("2026-02-28")))
+
+    def test_the_range_comes_from_recent_errors_at_about_the_same_hour(self):
+        past = feature_rows("2025-01-01", "2025-12-31", next_day=False)
+        new = feature_rows("2026-01-01", "2026-01-01", next_day=False)
+        # We were always right, except in the last 60 days: 10 to 30 too low at noon, 5 too high at midnight.
+        asked = []
+
+        def predict_all(earlier, recent, weather):
+            asked.append((earlier.german_date.max(), recent.german_date.min(), "price_eur_mwh" in recent))
+            error = recent.german_hour.map({12: 20.0, 0: -5.0}).fillna(0.0)
+            error += recent.german_date.dt.day.mod(3).sub(1) * 10.0 * (recent.german_hour == 12)
+            return {models.CHOSEN: past.price_eur_mwh.loc[recent.index] - error}
+
+        with mock.patch.object(models, "predict_all", predict_all):
+            found = models.price_range(past, new, pd.Series(100.0, new.index)).set_axis(new.german_hour)
+        self.assertEqual(asked, [(pd.Timestamp("2025-11-01"), pd.Timestamp("2025-11-02"), False)])
+        for hour, low, high in ((5, 100, 100), (11, 100, 130), (12, 100, 130), (13, 100, 130), (23, 95, 100), (1, 95, 100)):
+            with self.subTest(hour=hour):
+                self.assertEqual(tuple(found.loc[hour]), (low, high))
+
+    def test_the_range_holds_8_of_10_prices(self):
+        rows = feature_rows("2024-01-01", "2026-02-28", next_day=False)
+        rows["price_eur_mwh"] += np.random.default_rng(2).normal(0, 20, len(rows))
+        found = evaluate.backtest(rows, 2026)
+        inside = rows.price_eur_mwh.loc[found.index].between(found.low_eur_mwh, found.high_eur_mwh).mean()
+        self.assertAlmostEqual(inside, 0.8, delta=0.05)
 
 
 class Predicting(unittest.TestCase):
@@ -148,9 +175,10 @@ class Predicting(unittest.TestCase):
         first = self.query(select)
         self.assertEqual(len(first), 24)
         self.assertEqual(first[0][:3], (datetime(2026, 1, 14, 23), date(2026, 1, 15), 0))
+        self.assertTrue(all(low <= predicted <= high for _, _, _, predicted, low, high, *_ in first))
         cheapest = {r[2] for r in sorted(first, key=lambda r: (r[3], r[0]))[:4]}
-        self.assertEqual({r[2] for r in first if r[5]}, cheapest)
-        self.assertEqual({r[6:] for r in first}, {(models.CHOSEN, datetime(2026, 1, 14, 9), True)})
+        self.assertEqual({r[2] for r in first if r[7]}, cheapest)
+        self.assertEqual({r[8:] for r in first}, {(models.CHOSEN, datetime(2026, 1, 14, 9), True)})
 
         # Later the same day, with other inputs: the first forecast stays.
         self.now = datetime(2026, 1, 14, 15, tzinfo=timezone.utc)
@@ -182,7 +210,7 @@ class Predicting(unittest.TestCase):
         self.assertIn("NOTE: made after the auction", output)
         both = self.query(select)
         self.assertEqual((len(both), both[:24]), (48, first))
-        self.assertEqual({r[8] for r in both[24:]}, {False})
+        self.assertEqual({r[10] for r in both[24:]}, {False})
 
         # One minute before noon is still in time.
         self.now = datetime(2026, 1, 16, 10, 59, tzinfo=timezone.utc)
@@ -190,6 +218,25 @@ class Predicting(unittest.TestCase):
         self.assertEqual(self.run_command(predict, "--only-before-auction")[0], 0)
         self.assertEqual(self.query(select.replace("*", "bool_and(made_before_auction)").split(" ORDER")[0]
                                     + " WHERE german_date = '2026-01-17'"), [(True,)])
+
+    @unittest.skipUnless(os.environ.get("PGHOST"), "PostgreSQL is not running")
+    def test_forecasts_saved_before_the_ranges_existed_are_kept(self):
+        schema = "forecast_ranges_test"
+        self.query(f"DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema}")
+        self.addCleanup(self.query, f"DROP SCHEMA {schema} CASCADE")
+        old = pd.DataFrame({
+            "hour_utc": [pd.Timestamp("2026-01-13 23:00")], "german_date": [pd.Timestamp("2026-01-14")], "german_hour": [0],
+            "predicted_eur_mwh": [50.0], "simple_guess_eur_mwh": [60.0], "is_predicted_cheapest_4": [True],
+            "model": ["a"], "made_at_utc": [pd.Timestamp("2026-01-13 09:00")], "made_before_auction": [True],
+        })
+        new = old.assign(hour_utc=pd.Timestamp("2026-01-14 23:00"), low_eur_mwh=40.0, high_eur_mwh=70.0)
+        for rows in (old, new):
+            store.save(self.gold, "price_forecast", rows, "append")
+            store.publish(self.gold, ["price_forecast"], schema)
+        self.assertEqual(
+            self.query(f"SELECT predicted_eur_mwh, low_eur_mwh, high_eur_mwh FROM {schema}.price_forecast ORDER BY hour_utc"),
+            [(50, None, None), (50, 40, 70)],
+        )
 
     @unittest.skipUnless(os.environ.get("PGHOST"), "PostgreSQL is not running")
     def test_the_evaluation_command(self):

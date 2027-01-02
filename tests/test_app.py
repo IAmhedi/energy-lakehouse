@@ -28,6 +28,8 @@ def forecast(day, cheap=(1, 2, 3, 13), hours=tuple(range(24)), before_auction=Tr
         "german_date": day,
         "german_hour": hours,
         "predicted_eur_mwh": [-20.0 if h in cheap else 100.0 for h in hours],
+        "low_eur_mwh": [-50.0 if h in cheap else 70.0 for h in hours],
+        "high_eur_mwh": [10.0 if h in cheap else 130.0 for h in hours],
         "is_predicted_cheapest_4": [h in cheap for h in hours],
         "made_at_utc": datetime(2026, 12, 30, 9),
         "made_before_auction": before_auction,
@@ -41,6 +43,7 @@ def past_days():
         day = forecast(date(2026, 12, 1) + timedelta(days=i))[["hour_utc", "german_date", "german_hour"]]
         price = [10.0 if h < 4 else 100.0 for h in range(24)]
         parts.append(day.assign(price_eur_mwh=price, predicted_eur_mwh=[p + error for p in price],
+                                low_eur_mwh=[p + error - 15 for p in price], high_eur_mwh=[p + error + 15 for p in price],
                                 simple_guess_eur_mwh=[p + 50.0 for p in price]))
     return pd.concat(parts, ignore_index=True)
 
@@ -75,6 +78,7 @@ class Calculations(unittest.TestCase):
         self.assertEqual(errors.model.round(6).tolist(), [10, 20, 300])
         self.assertEqual(errors.guess.round(6).tolist(), [50, 50, 50])
         self.assertEqual(data.picked_and_average(past_days()), (10.0, 85.0))
+        self.assertAlmostEqual(data.share_in_range(past_days()), 1 / 3)  # only wrong by less than 15 on day one
 
 
 class Page(unittest.TestCase):
@@ -101,6 +105,8 @@ class Page(unittest.TestCase):
         self.assertIn("before the auction that set the real prices", text)
         self.assertIn("50% better than the best simple guess", text)
         self.assertIn("2 of 3 days", text)
+        self.assertIn("aims to hold the real price 8 times out of 10", text)
+        self.assertIn("range held the real price in 33% of hours", text)
         self.assertIn("worst day was 3 December, with an average error of €300/MWh", text)
 
     def test_a_late_forecast_says_so(self):
